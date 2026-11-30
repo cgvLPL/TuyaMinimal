@@ -8,6 +8,7 @@ const access = require('../_lib/access');
 const activity = require('../_lib/activity');
 const ew = require('../_lib/ewelink');
 const store = require('../_lib/store');
+const { ewDelayPlan, ewToAutoAction } = require('../_lib/rules');
 
 // Runs eWeLink actions for one home: only devices assigned to the home run;
 // the rest count as failed. Returns the failed count.
@@ -36,7 +37,25 @@ module.exports = handler(['POST'], async (req, body) => {
   let failed = 0;
   const overlay = settings && settings.sceneEw && settings.sceneEw[sceneId];
   if (overlay && overlay.length) {
-    try { failed = await runEw(overlay, homeId, settings); } catch (e) { failed = overlay.length; }
+    // eWeLink actions behind a wait in the scene run after that wait, via the
+    // automation runner's pending queue; the rest run now (2.93.40).
+    const plan = ewDelayPlan(overlay);
+    try { failed = await runEw(plan.now, homeId, settings); } catch (e) { failed = plan.now.length; }
+    if (plan.later.length) {
+      try {
+        const assigned = new Set((settings.ewelinkHomes && settings.ewelinkHomes[homeId]) || []);
+        const pending = await store.getJSON('auto:pending', []);
+        for (const g of plan.later) {
+          const mine = g.entries.filter((a) => assigned.has(a.deviceId));
+          failed += g.entries.length - mine.length;
+          if (mine.length) pending.push({ fireAt: Date.now() + g.delaySecs * 1000, homeId, autoName: body.name || 'a scene', actions: mine.map(ewToAutoAction) });
+        }
+        await store.setJSON('auto:pending', pending);
+      } catch (e) {
+        // Queueing failed: run them now rather than lose them.
+        try { failed += await runEw(plan.later.flatMap((g) => g.entries), homeId, settings); } catch (e2) { failed += plan.later.reduce((n, g) => n + g.entries.length, 0); }
+      }
+    }
   }
   await activity.log(req, { kind: 'scene', homeId, text: 'ran the scene ' + (body.name ? '"' + activity.clean(body.name, 40) + '"' : '') });
   return failed ? { ok: true, ewFailed: failed } : { ok: true };

@@ -11,6 +11,7 @@ const { handler } = require('../_lib/http');
 const ew = require('../_lib/ewelink');
 const store = require('../_lib/store');
 const { homeLocation } = require('../_lib/location');
+const { ewDelayPlan, ewToAutoAction } = require('../_lib/rules');
 const { sunEventUTC } = require('../_lib/sun');
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -182,7 +183,7 @@ async function run() {
   }
   // Same logic as scene.js: app scenes run their eWeLink actions here; Tuya
   // scenes trigger on Tuya's cloud, then the stored eWeLink overlay runs here.
-  async function runSceneActions(sceneId, homeId) {
+  async function runSceneActions(sceneId, homeId, autoName) {
     if (String(sceneId).startsWith('app-')) {
       const sc = ((settings.appScenes || {})[homeId] || []).find((s) => s.id === sceneId);
       if (sc) return runEwAssigned(sc.actions, homeId);
@@ -190,8 +191,19 @@ async function run() {
     }
     await call('POST', `/v1.0/homes/${homeId}/scenes/${sceneId}/trigger`);
     const overlay = (settings.sceneEw || {})[sceneId];
-    if (overlay && overlay.length) return runEwAssigned(overlay, homeId);
-    return [];
+    if (!overlay || !overlay.length) return [];
+    // eWeLink actions behind a wait in the scene are queued for after that wait (2.93.40).
+    const plan = ewDelayPlan(overlay);
+    const failed = await runEwAssigned(plan.now, homeId);
+    if (plan.later.length) {
+      const assigned = new Set(((settings.ewelinkHomes || {})[homeId]) || []);
+      for (const g of plan.later) {
+        const mine = g.entries.filter((a) => assigned.has(a.deviceId));
+        for (const a of g.entries) if (!assigned.has(a.deviceId)) failed.push(a.deviceId);
+        if (mine.length) newPending.push({ fireAt: Date.now() + g.delaySecs * 1000, homeId, autoName: autoName || '', actions: mine.map(ewToAutoAction) });
+      }
+    }
+    return failed;
   }
 
   // Runs actions in order; returns a list of failures ({executor, entity_id}) so the
@@ -216,7 +228,7 @@ async function run() {
           const r = await ew.runActions([{ deviceId: a.entity_id, props: a.executor_property || {} }]);
           if (r && r.failed && r.failed.length) failures.push({ executor: a.action_executor, entity_id: a.entity_id });
         } else if (a.action_executor === 'ruleTrigger') {
-          const failed = await runSceneActions(a.entity_id, homeId);
+          const failed = await runSceneActions(a.entity_id, homeId, autoName);
           for (const id of failed) failures.push({ executor: 'ewIssue', entity_id: id });
         } else if (a.action_executor === 'ruleEnable' || a.action_executor === 'ruleDisable') {
           const on = a.action_executor === 'ruleEnable';

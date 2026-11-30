@@ -83,17 +83,37 @@ async function withIrFallback(actions, irIds, send) {
 }
 
 // eWeLink actions can't live in Tuya scenes, so scene saves split them out:
-// `at` counts the Tuya actions before each one, keeping the editor's order.
+// `at` counts the Tuya actions before each one, keeping the editor's order, and
+// `delay` is the total wait (seconds) of the Tuya actions before it, so the
+// eWeLink part can honour the scene's waits when it runs (2.93.40).
+function delaySecsOf(a) {
+  if (!a || a.action_executor !== 'delay') return 0;
+  const p = a.executor_property || {};
+  return (Number(p.hours) || 0) * 3600 + (Number(p.minutes) || 0) * 60 + (Number(p.seconds) || 0);
+}
 function splitEw(actions) {
   const tuya = [], ew = [];
+  let delay = 0;
   for (const a of actions || []) {
-    if (a && a.action_executor === 'ewIssue') ew.push({ at: tuya.length, deviceId: a.entity_id, props: a.executor_property || {} });
-    else tuya.push(a);
+    if (a && a.action_executor === 'ewIssue') ew.push({ at: tuya.length, deviceId: a.entity_id, props: a.executor_property || {}, delay });
+    else { tuya.push(a); delay += delaySecsOf(a); }
   }
   return { tuya, ew };
 }
+// Splits stored eWeLink scene actions into ones to run now and ones to run after
+// their recorded wait. Entries saved before 2.93.40 have no delay → run now.
+function ewDelayPlan(actions) {
+  const now = [], later = new Map();
+  for (const a of actions || []) {
+    const d = Number(a && a.delay) || 0;
+    if (d > 0) { if (!later.has(d)) later.set(d, []); later.get(d).push(a); }
+    else now.push(a);
+  }
+  return { now, later: [...later.entries()].map(([delaySecs, entries]) => ({ delaySecs, entries })) };
+}
+const ewToAutoAction = (a) => ({ action_executor: 'ewIssue', entity_id: a.deviceId, executor_property: a.props || {} });
 function hasEw(actions) {
   return (actions || []).some((a) => a && a.action_executor === 'ewIssue');
 }
 
-module.exports = { DEFAULT_BACKGROUND, cleanValue, cleanActions, bad, PROP_KEY, withIrFallback, splitEw, hasEw };
+module.exports = { DEFAULT_BACKGROUND, cleanValue, cleanActions, bad, PROP_KEY, withIrFallback, splitEw, hasEw, delaySecsOf, ewDelayPlan, ewToAutoAction };

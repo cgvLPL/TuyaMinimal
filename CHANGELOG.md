@@ -2,6 +2,10 @@
 
 Newest first. The same list is in the app under **Me → About → Version**.
 
+## 2.93.40
+
+- Mixed scenes: eWeLink actions placed after a wait now run after that wait (previously they fired immediately). The cumulative wait is recorded on each stored eWeLink action at save time (`delay` in the sceneEw overlay); delayed actions run through the automation runner's pending queue. Applies both to tapped scenes and scenes run by app automations. Scenes saved before this version keep the old immediate behaviour until re-saved. Waits in eWeLink-only scenes are still rejected at save.
+
 ## 2.93.39
 
 - App automations now support sunrise/sunset conditions (entity_type 3, `sunsetrise`) and `timeCheck` preconditions. Sun times are computed from the home's location (NOAA algorithm, verified against Open-Meteo within a minute); preconditions support custom time ranges (including overnight), day loops, and allDay/daytime/night intervals. Other weather conditions (temperature, humidity…) are still rejected with a clear error.
