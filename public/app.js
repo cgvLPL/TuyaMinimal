@@ -4,6 +4,7 @@
 
   // Shown in Me > About > Version, newest first. Add an entry with every release.
   const CHANGELOG = [
+  {"v": "2.93.36", "items": ["eWeLink devices can now be added to scenes and automations. A scene with eWeLink devices runs its eWeLink part when you tap it in this app, and automations that include eWeLink devices run from the app about once a minute."]},
   {"v": "2.93.35", "items": ["Renaming a switch right after opening the app no longer switches back to \"Switch 1\" / \"Switch 2\" — a rename saved while the device details were still loading is kept."]},
   {"v": "2.93.34", "items": ["Adding the official eWeLink app ID and secret on the server no longer changes the current account sign-in — it keeps using the sign-in that can see all your devices."]},
   {"v": "2.93.33", "items": ["Opening one switch of a split device now shows just that switch on its own page — one big rocker, its own name and icon — instead of every switch of the device."]},
@@ -5002,7 +5003,7 @@
         return { type: 'delay', minutes: Number(p.hours || 0) * 60 + Number(p.minutes || 0), seconds: Number(p.seconds || 0) };
       }
       if (a.executor === 'ruleTrigger' && S.data && S.data.scenes.some((x) => x.id === a.entity)) return { type: 'scene', sceneId: a.entity };
-      const d = (a.executor === 'dpIssue' || a.executor === 'device_issue' || a.executor === 'irIssue') ? findDevice(a.entity) : null;
+      const d = (a.executor === 'dpIssue' || a.executor === 'device_issue' || a.executor === 'irIssue' || a.executor === 'ewIssue') ? findDevice(a.entity) : null;
       // IR actions stay editable only when they're in the simple form this app writes; anything else
       // (e.g. made in the Tuya app) is kept exactly as is.
       if (d && d.ir) {
@@ -5224,7 +5225,7 @@
         (eligible.length ? eligible.map((d) => '<button class="list-row" data-act="se-pick" data-id="' + esc(d.id) + '" data-key="se-pick-' + esc(d.id) + '">' +
           '<span class="channel"><span class="icon-dot sm">' + deviceIcon(d, 18) + '</span><span class="label">' + esc(d.name) + '</span></span><span class="value">' + esc(d.room || '') + '</span></button>').join('')
           : '<div class="list-row"><span class="meta">No devices here can be used in scenes yet.</span></div>') +
-        (auto && S.data.scenes.length ? '<div class="list-row"><span class="label">Or run a scene</span></div>' + S.data.scenes.map((sc) =>
+        (auto && S.data.scenes.some((sc) => !sc.app && !(sc.steps || []).some((s) => s.executor === 'ewIssue')) ? '<div class="list-row"><span class="label">Or run a scene</span></div>' + S.data.scenes.filter((sc) => !sc.app && !(sc.steps || []).some((s) => s.executor === 'ewIssue')).map((sc) =>
           '<button class="list-row" data-act="se-pick-scene" data-id="' + esc(sc.id) + '" data-key="se-pscene-' + esc(sc.id) + '"><span class="channel"><span class="icon-dot sm">' + icon('play', 14) + '</span><span class="label">' + esc(sc.name) + '</span></span></button>').join('') : '') +
         '<p class="note se-note">Sensors and cameras can\'t be added as actions.</p></div>';
     } else {
@@ -5542,7 +5543,7 @@
         const d = findDevice(it.deviceId);
         if (!d) return 'Remove the device that\'s no longer in this home.';
         if (!Object.keys(it.props).length) return 'Choose what ' + d.name + ' should do.';
-        out.push({ action_executor: 'dpIssue', entity_id: d.id, executor_property: it.props });
+        out.push({ action_executor: (d.ew || String(d.id).startsWith('ew-')) ? 'ewIssue' : 'dpIssue', entity_id: d.id, executor_property: it.props });
       }
     }
     return out;
@@ -8341,7 +8342,8 @@ function kClockPicker() {
     S.sceneState[id] = 'running'; render();
     try {
       const sc = S.data.scenes.find((x) => x.id === id);
-      await api('scene', { method: 'POST', body: { homeId: S.data.homeId, sceneId: id, name: sc ? sc.name : '' } });
+      const r = await api('scene', { method: 'POST', body: { homeId: S.data.homeId, sceneId: id, name: sc ? sc.name : '' } });
+      if (r && r.ewFailed > 0) toast('Scene ran, but an eWeLink device didn\'t respond.');
       S.sceneState[id] = 'done'; render();
       setTimeout(() => { delete S.sceneState[id]; render(); refresh({ silent: true }); }, 1600);
     } catch (e) {

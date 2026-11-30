@@ -3,7 +3,7 @@ const { TuyaError } = require('./tuya');
 const { requireId } = require('./http');
 
 const DEFAULT_BACKGROUND = 'https://images.tuyacn.com/smart/rule/cover/sport.png';
-const EXECUTORS = ['dpIssue', 'delay', 'device_issue', 'device_group_issue', 'irIssue', 'irIssueVii', 'ruleTrigger', 'ruleEnable', 'ruleDisable', 'deviceGroupDpIssue', 'toggle', 'dpStep'];
+const EXECUTORS = ['dpIssue', 'delay', 'device_issue', 'device_group_issue', 'irIssue', 'irIssueVii', 'ruleTrigger', 'ruleEnable', 'ruleDisable', 'deviceGroupDpIssue', 'toggle', 'dpStep', 'ewIssue'];
 const bad = (msg) => new TuyaError(msg, 'bad_request', 400);
 const PROP_KEY = /^[A-Za-z0-9_+\-]{1,48}$/;
 
@@ -34,6 +34,21 @@ function cleanActions(list) {
       });
       if (!parts.some((n) => n > 0)) throw bad('A delay must be longer than 0 seconds.');
       action.executor_property = { hours: String(parts[0]), minutes: String(parts[1]), seconds: String(parts[2]) };
+      return action;
+    }
+    // eWeLink actions (2.93.36): switch on/off only, on an ew-<deviceid> device.
+    if (a.action_executor === 'ewIssue') {
+      const id = String(a.entity_id || '');
+      if (!/^ew-[A-Za-z0-9_-]{1,64}$/.test(id)) throw bad('Invalid eWeLink device.');
+      action.entity_id = id;
+      const props = a.executor_property || {};
+      if (typeof props !== 'object' || Array.isArray(props)) throw bad('Invalid action.');
+      action.executor_property = {};
+      for (const [k, v] of Object.entries(props)) {
+        if (!/^switch_(usb)?\d+$/.test(k) || typeof v !== 'boolean') throw bad('eWeLink actions can only turn switches on or off.');
+        action.executor_property[k] = v;
+      }
+      if (!Object.keys(action.executor_property).length) throw bad('Every device needs something to do.');
       return action;
     }
     if (a.entity_id) action.entity_id = requireId(String(a.entity_id), 'device');
@@ -67,4 +82,18 @@ async function withIrFallback(actions, irIds, send) {
   throw firstErr;
 }
 
-module.exports = { DEFAULT_BACKGROUND, cleanValue, cleanActions, bad, PROP_KEY, withIrFallback };
+// eWeLink actions can't live in Tuya scenes, so scene saves split them out:
+// `at` counts the Tuya actions before each one, keeping the editor's order.
+function splitEw(actions) {
+  const tuya = [], ew = [];
+  for (const a of actions || []) {
+    if (a && a.action_executor === 'ewIssue') ew.push({ at: tuya.length, deviceId: a.entity_id, props: a.executor_property || {} });
+    else tuya.push(a);
+  }
+  return { tuya, ew };
+}
+function hasEw(actions) {
+  return (actions || []).some((a) => a && a.action_executor === 'ewIssue');
+}
+
+module.exports = { DEFAULT_BACKGROUND, cleanValue, cleanActions, bad, PROP_KEY, withIrFallback, splitEw, hasEw };

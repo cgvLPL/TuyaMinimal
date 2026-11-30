@@ -25,7 +25,8 @@ const routes = {
   timer: require('./_routes/timer'),
   lock: require('./_routes/lock'),
   firmware: require('./_routes/firmware'),
-  ewelink: require('./_routes/ewelink')
+  ewelink: require('./_routes/ewelink'),
+  'auto-run': require('./_routes/auto-run')
 };
 
 module.exports = async (req, res) => {

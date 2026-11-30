@@ -310,6 +310,45 @@ module.exports = handler(['GET'], async (req) => {
     settings.order = home && Array.isArray(all[home.id]) ? { [home.id]: all[home.id] } : {};
   }
 
+  // eWeLink scenes/automations (2.93.36): Tuya scenes get their stored eWeLink
+  // actions spliced back in editor order, and app scenes/automations (kept in
+  // settings) join the lists. With no eWeLink content nothing changes.
+  if (home && settings) {
+    const overlay = settings.sceneEw || {};
+    for (const sc of scenes) {
+      const ewActs = overlay[sc.id];
+      if (!Array.isArray(ewActs) || !ewActs.length) continue;
+      let ins = 0;
+      for (const e of ewActs.slice().sort((a, b) => (a.at || 0) - (b.at || 0))) {
+        const idx = Math.min((e.at || 0) + ins, sc.steps.length);
+        sc.steps.splice(idx, 0, { executor: 'ewIssue', entity: e.deviceId, props: e.props || {}, display: undefined });
+        ins++;
+      }
+      sc.actions = sc.steps.length;
+    }
+    for (const s of (settings.appScenes && settings.appScenes[home.id]) || []) {
+      scenes.push({
+        id: s.id, name: s.name, actions: (s.actions || []).length, background: s.background || '', app: true,
+        steps: (s.actions || []).map((a) => ({ executor: 'ewIssue', entity: a.deviceId, props: a.props || {}, display: undefined }))
+      });
+    }
+    for (const a of (settings.appAutos && settings.appAutos[home.id]) || []) {
+      automations.push({
+        id: a.id, name: a.name, enabled: !!a.enabled, app: true, match_type: Number(a.match_type) || 1,
+        conditions: (Array.isArray(a.conditions) ? a.conditions : []).slice(0, 10).map((c) => ({
+          entity_type: Number(c.entity_type), entity_id: c.entity_id || '',
+          entity_name: typeof c.entity_name === 'string' ? c.entity_name.slice(0, 60) : '',
+          display: c.display && typeof c.display === 'object' ? c.display : {}
+        })),
+        actions: (Array.isArray(a.actions) ? a.actions : []).slice(0, 40).map((x) => ({
+          action_executor: x.action_executor, entity_id: x.entity_id || '',
+          executor_property: x.executor_property && typeof x.executor_property === 'object' ? x.executor_property : {},
+          display: actionDisplay(x)
+        }))
+      });
+    }
+  }
+
   // eWeLink devices assigned to this home (2.93.00): the app merges the linked
   // eWeLink account's devices into the Tuya home they're assigned to. A failure here
   // must never break the Tuya devices, so it only adds a warning.

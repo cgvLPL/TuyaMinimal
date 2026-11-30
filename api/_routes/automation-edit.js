@@ -4,15 +4,17 @@
 // POST /api/automation-edit { op: 'create' | 'update', homeId, automationId?, name, match_type,
 //                             conditions, actions, background?, preconditions?, condition_rule? }
 // POST /api/automation-edit { op: 'delete', homeId, automationId }
-const { call } = require('../_lib/tuya');
+const { call, TuyaError } = require('../_lib/tuya');
 const { cached } = require('../_lib/cache');
 const { homeLocation } = require('../_lib/location');
 const { handler, requireId } = require('../_lib/http');
-const { DEFAULT_BACKGROUND, cleanValue, cleanActions, bad, PROP_KEY, withIrFallback } = require('../_lib/rules');
+const { DEFAULT_BACKGROUND, cleanValue, cleanActions, bad, PROP_KEY, withIrFallback, hasEw } = require('../_lib/rules');
 const access = require('../_lib/access');
 const activity = require('../_lib/activity');
+const store = require('../_lib/store');
 
 const ENTITY = /^[A-Za-z0-9_\-:.]{1,64}$/;
+const appId = () => 'app-' + ('00000000' + Math.random().toString(36).slice(2)).slice(-8);
 
 function cleanDisplay(d) {
   if (!d || typeof d !== 'object' || Array.isArray(d)) throw bad('Every condition needs details.');
@@ -73,6 +75,18 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
 
   if (req.method === 'GET') {
     const id = requireId(String(q.id || ''), 'automation');
+    // App automations (2.93.36) live in settings; answer in the same shape.
+    if (id.startsWith('app-')) {
+      const settings = store.enabled() ? await store.getJSON('settings', { icons: {} }) : {};
+      const a = ((settings.appAutos && settings.appAutos[homeId]) || []).find((x) => x.id === id);
+      if (!a) throw bad('Automation not found.');
+      return {
+        id: a.id, name: a.name || '', enabled: !!a.enabled,
+        match_type: Number(a.match_type) || 1, condition_rule: '',
+        background: '', preconditions: [],
+        conditions: a.conditions || [], actions: a.actions || []
+      };
+    }
     const a = await call('GET', `/v1.0/homes/${homeId}/automations/${id}`);
     return {
       id: String(a.automation_id || id), name: a.name || '', enabled: !!a.enabled,
@@ -84,7 +98,16 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
 
   if (body.op === 'delete') {
     const id = requireId(String(body.automationId || ''), 'automation');
-    await call('DELETE', `/v1.0/homes/${homeId}/automations/${id}`);
+    if (id.startsWith('app-')) {
+      const settings = store.enabled() ? await store.getJSON('settings', { icons: {} }) : {};
+      const list = (settings.appAutos && settings.appAutos[homeId]) || [];
+      const i = list.findIndex((a) => a.id === id);
+      if (i < 0) throw bad('Automation not found.');
+      list.splice(i, 1);
+      await store.setJSON('settings', settings);
+    } else {
+      await call('DELETE', `/v1.0/homes/${homeId}/automations/${id}`);
+    }
     await activity.log(req, { kind: 'edit', homeId, text: 'deleted the automation ' + (body.name ? '"' + activity.clean(body.name, 40) + '"' : '') });
     return { ok: true };
   }
@@ -100,6 +123,46 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
     conditions: cleanConditions(body.conditions),
     actions: cleanActions(body.actions)
   };
+  // Automations involving eWeLink devices (2.93.36) can't run on Tuya's cloud:
+  // they're stored in settings and evaluated by the auto-run endpoint instead.
+  const ewInvolved = payload.conditions.some((c) => String(c.entity_id).startsWith('ew-')) || hasEw(payload.actions);
+  if (ewInvolved) {
+    if (!store.enabled()) throw new TuyaError('eWeLink automations need storage. See the README section "Sync and users".', 'no_storage', 503);
+    if (payload.conditions.some((c) => ![1, 6].includes(c.entity_type))) throw bad('App automations can only use time and device conditions for now.');
+    if (![1, 2].includes(match)) throw bad('Custom condition rules aren\'t supported in app automations yet.');
+    if (Array.isArray(body.preconditions) && body.preconditions.length) throw bad('Preconditions aren\'t supported in app automations yet.');
+    const OK_EXEC = ['dpIssue', 'ewIssue', 'delay', 'ruleTrigger', 'ruleEnable', 'ruleDisable'];
+    if (payload.actions.some((a) => !OK_EXEC.includes(a.action_executor))) throw bad('That action type isn\'t supported in app automations yet.');
+    const settings = await store.getJSON('settings', { icons: {} });
+    settings.appAutos = settings.appAutos || {};
+    const list = settings.appAutos[homeId] = settings.appAutos[homeId] || [];
+    if (body.op === 'create') {
+      const entry = { id: appId(), name, enabled: true, match_type: match, conditions: payload.conditions, actions: payload.actions };
+      list.push(entry);
+      await store.setJSON('settings', settings);
+      await activity.log(req, { kind: 'edit', homeId, text: 'created the automation "' + activity.clean(name, 40) + '"' });
+      return { ok: true, automationId: entry.id };
+    }
+    if (body.op === 'update') {
+      const id = requireId(String(body.automationId || ''), 'automation');
+      if (id.startsWith('app-')) {
+        const i = list.findIndex((a) => a.id === id);
+        if (i < 0) throw bad('Automation not found.');
+        list[i] = Object.assign({}, list[i], { name, match_type: match, conditions: payload.conditions, actions: payload.actions });
+        await store.setJSON('settings', settings);
+        await activity.log(req, { kind: 'edit', homeId, text: 'edited the automation "' + activity.clean(name, 40) + '"' });
+        return { ok: true, automationId: id };
+      }
+      // Gained eWeLink content: store it here, delete the Tuya automation.
+      const entry = { id: appId(), name, enabled: true, match_type: match, conditions: payload.conditions, actions: payload.actions };
+      list.push(entry);
+      await store.setJSON('settings', settings);
+      await call('DELETE', `/v1.0/homes/${homeId}/automations/${id}`);
+      await activity.log(req, { kind: 'edit', homeId, text: 'edited the automation "' + activity.clean(name, 40) + '"' });
+      return { ok: true, automationId: entry.id };
+    }
+    throw bad('Unknown operation.');
+  }
   if (match === 3) {
     if (typeof body.condition_rule !== 'string' || !/^[c0-9\s&|()!]{1,200}$/.test(body.condition_rule)) throw bad('Invalid condition rule.');
     payload.condition_rule = body.condition_rule;
@@ -116,6 +179,18 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
   }
   if (body.op === 'update') {
     const id = requireId(String(body.automationId || ''), 'automation');
+    if (id.startsWith('app-')) {
+      // No eWeLink content left: move it back to Tuya's cloud.
+      const newId = await withIrFallback(payload.actions, body.irEntities, (actions) => call('POST', `/v1.0/homes/${homeId}/automations`, Object.assign({}, payload, { actions })));
+      if (store.enabled()) {
+        const settings = await store.getJSON('settings', { icons: {} });
+        const list = (settings.appAutos && settings.appAutos[homeId]) || [];
+        const i = list.findIndex((a) => a.id === id);
+        if (i >= 0) { list.splice(i, 1); await store.setJSON('settings', settings); }
+      }
+      await activity.log(req, { kind: 'edit', homeId, text: 'edited the automation "' + activity.clean(name, 40) + '"' });
+      return { ok: true, automationId: String(newId) };
+    }
     await withIrFallback(payload.actions, body.irEntities, (actions) => call('PUT', `/v1.0/homes/${homeId}/automations/${id}`, Object.assign({}, payload, { actions })));
     await activity.log(req, { kind: 'edit', homeId, text: 'edited the automation "' + activity.clean(name, 40) + '"' });
     return { ok: true, automationId: id };

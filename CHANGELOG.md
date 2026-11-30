@@ -2,6 +2,10 @@
 
 Newest first. The same list is in the app under **Me → About → Version**.
 
+## 2.93.36
+
+- eWeLink devices can now be added to scenes and automations. A scene mixing Tuya and eWeLink devices keeps its Tuya actions on Tuya's cloud and runs the eWeLink part from this app's server when tapped here; a scene with only eWeLink devices is stored in the app. Automations that include an eWeLink device — as the trigger or as an action — are stored in the app and checked about once a minute by the new auto-run endpoint (needs the `AUTO_RUN_SECRET` environment variable and a once-a-minute cron hitting it). Scenes and automations without eWeLink devices are unchanged.
+
 ## 2.93.35
 
 - Renaming a switch right after opening the app no longer switches back to "Switch 1" / "Switch 2": a rename saved while the device's details were still loading was being overwritten when they arrived. The saved name is now kept.

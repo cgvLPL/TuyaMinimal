@@ -527,9 +527,31 @@ function commandParams(commands) {
   return { switch: c.value ? 'on' : 'off', outlet: outlet >= 0 ? outlet : 0 };
 }
 
+// Runs scene/automation eWeLink actions (2.93.36): [{ deviceId: 'ew-...', props: { switch_1: true } }].
+// commandParams converts a single switch code, so each switch is sent on its own —
+// a multi-outlet action sets every outlet it names. Never throws.
+async function runActions(actions) {
+  const ok = [], failed = [];
+  for (const a of actions || []) {
+    const id = a && a.deviceId;
+    try {
+      const entries = Object.entries((a && a.props) || {});
+      if (!id || !entries.length) throw new Error('empty eWeLink action');
+      for (const [code, value] of entries) {
+        const params = commandParams([{ code, value }]);
+        if (!params) throw new Error('unsupported code ' + code);
+        await module.exports.setStatus(String(id).slice(3), params);
+      }
+      ok.push(id);
+    } catch (e) { failed.push(id); }
+  }
+  return { ok, failed };
+}
+
 module.exports = {
   isConfigured, isLinked, config, mode, loginWithPassword, authUrl, exchangeCode, revoke,
   getFamilies, getThings, getStatus, setStatus, getAllThings,
   mapThing, commandParams, switchState, switchStatus, channelCap, signAuth, signGet, signPost, nonce,
+  runActions,
   REDIRECT_URL, TOKEN_KEY
 };
