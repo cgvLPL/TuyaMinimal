@@ -131,8 +131,9 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
     if (payload.conditions.some((c) => ![1, 6].includes(c.entity_type))) throw bad('App automations can only use time and device conditions for now.');
     if (![1, 2].includes(match)) throw bad('Custom condition rules aren\'t supported in app automations yet.');
     if (Array.isArray(body.preconditions) && body.preconditions.length) throw bad('Preconditions aren\'t supported in app automations yet.');
-    const OK_EXEC = ['dpIssue', 'ewIssue', 'delay', 'ruleTrigger', 'ruleEnable', 'ruleDisable'];
-    if (payload.actions.some((a) => !OK_EXEC.includes(a.action_executor))) throw bad('That action type isn\'t supported in app automations yet.');
+    const OK_EXEC = ['dpIssue', 'device_issue', 'ewIssue', 'delay', 'ruleTrigger', 'ruleEnable', 'ruleDisable', 'irIssue', 'irIssueVii'];
+    const unsupported = payload.actions.find((a) => !OK_EXEC.includes(a.action_executor));
+    if (unsupported) throw bad('One of this automation\'s actions (' + unsupported.action_executor + ') isn\'t supported in app automations yet.');
     const settings = await store.getJSON('settings', { icons: {} });
     settings.appAutos = settings.appAutos || {};
     const list = settings.appAutos[homeId] = settings.appAutos[homeId] || [];

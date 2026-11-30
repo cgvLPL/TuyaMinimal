@@ -2,6 +2,10 @@
 
 Newest first. The same list is in the app under **Me → About → Version**.
 
+## 2.93.37
+
+- App automations now also run infrared (IR) actions and the older `device_issue` action format, so an existing automation containing one of those (e.g. an AC set up in the Tuya app) can take an eWeLink device without the "action type isn't supported" error. The error now names the unsupported type when one remains.
+
 ## 2.93.36
 
 - eWeLink devices can now be added to scenes and automations. A scene mixing Tuya and eWeLink devices keeps its Tuya actions on Tuya's cloud and runs the eWeLink part from this app's server when tapped here; a scene with only eWeLink devices is stored in the app. Automations that include an eWeLink device — as the trigger or as an action — are stored in the app and checked about once a minute by the new auto-run endpoint (needs the `AUTO_RUN_SECRET` environment variable and a once-a-minute cron hitting it). Scenes and automations without eWeLink devices are unchanged.

@@ -129,7 +129,7 @@ async function run() {
           newPending.push({ fireAt: Date.now() + secs * 1000, homeId, autoName, actions: list.slice(i + 1) });
           return;
         }
-        if (a.action_executor === 'dpIssue') {
+        if (a.action_executor === 'dpIssue' || a.action_executor === 'device_issue' || a.action_executor === 'irIssue' || a.action_executor === 'irIssueVii') {
           const commands = Object.entries(a.executor_property || {}).map(([code, value]) => ({ code, value }));
           await call('POST', `/v1.0/devices/${a.entity_id}/commands`, { commands });
         } else if (a.action_executor === 'ewIssue') {
