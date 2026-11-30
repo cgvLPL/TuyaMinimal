@@ -2,6 +2,10 @@
 
 Newest first. The same list is in the app under **Me → About → Version**.
 
+## 2.93.39
+
+- App automations now support sunrise/sunset conditions (entity_type 3, `sunsetrise`) and `timeCheck` preconditions. Sun times are computed from the home's location (NOAA algorithm, verified against Open-Meteo within a minute); preconditions support custom time ranges (including overnight), day loops, and allDay/daytime/night intervals. Other weather conditions (temperature, humidity…) are still rejected with a clear error.
+
 ## 2.93.38
 
 - App automation runs now reliably appear in Activity: the "ran the automation" entry is written before actions execute (so slow or failing actions can't swallow it), failed actions get their own Activity entry, delayed-action completions are logged, and a failed Activity write is no longer silent in the server logs.

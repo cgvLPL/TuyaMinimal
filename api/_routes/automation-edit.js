@@ -83,7 +83,7 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
       return {
         id: a.id, name: a.name || '', enabled: !!a.enabled,
         match_type: Number(a.match_type) || 1, condition_rule: '',
-        background: '', preconditions: [],
+        background: '', preconditions: a.preconditions || [],
         conditions: a.conditions || [], actions: a.actions || []
       };
     }
@@ -128,9 +128,15 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
   const ewInvolved = payload.conditions.some((c) => String(c.entity_id).startsWith('ew-')) || hasEw(payload.actions);
   if (ewInvolved) {
     if (!store.enabled()) throw new TuyaError('eWeLink automations need storage. See the README section "Sync and users".', 'no_storage', 503);
-    if (payload.conditions.some((c) => ![1, 6].includes(c.entity_type))) throw bad('App automations can only use time and device conditions for now.');
+    const badCond = payload.conditions.find((c) => ![1, 6].includes(c.entity_type) && !(c.entity_type === 3 && c.display && c.display.code === 'sunsetrise'));
+    if (badCond) throw bad(badCond.entity_type === 3
+      ? 'Weather conditions (temperature, humidity…) aren\'t supported in app automations yet — sunrise/sunset is.'
+      : 'App automations can only use time, device and sunrise/sunset conditions for now.');
     if (![1, 2].includes(match)) throw bad('Custom condition rules aren\'t supported in app automations yet.');
-    if (Array.isArray(body.preconditions) && body.preconditions.length) throw bad('Preconditions aren\'t supported in app automations yet.');
+    const preconditions = Array.isArray(body.preconditions) ? body.preconditions : [];
+    if (preconditions.length > 5) throw bad('Too many preconditions.');
+    if (preconditions.some((p) => !p || p.cond_type !== 'timeCheck')) throw bad('That precondition type isn\'t supported in app automations yet.');
+    const cleanPre = preconditions.map((p) => cleanValue(p, 0));
     const OK_EXEC = ['dpIssue', 'device_issue', 'ewIssue', 'delay', 'ruleTrigger', 'ruleEnable', 'ruleDisable', 'irIssue', 'irIssueVii'];
     const unsupported = payload.actions.find((a) => !OK_EXEC.includes(a.action_executor));
     if (unsupported) throw bad('One of this automation\'s actions (' + unsupported.action_executor + ') isn\'t supported in app automations yet.');
@@ -138,7 +144,7 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
     settings.appAutos = settings.appAutos || {};
     const list = settings.appAutos[homeId] = settings.appAutos[homeId] || [];
     if (body.op === 'create') {
-      const entry = { id: appId(), name, enabled: true, match_type: match, conditions: payload.conditions, actions: payload.actions };
+      const entry = { id: appId(), name, enabled: true, match_type: match, conditions: payload.conditions, actions: payload.actions, preconditions: cleanPre };
       list.push(entry);
       await store.setJSON('settings', settings);
       await activity.log(req, { kind: 'edit', homeId, text: 'created the automation "' + activity.clean(name, 40) + '"' });
@@ -149,13 +155,13 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
       if (id.startsWith('app-')) {
         const i = list.findIndex((a) => a.id === id);
         if (i < 0) throw bad('Automation not found.');
-        list[i] = Object.assign({}, list[i], { name, match_type: match, conditions: payload.conditions, actions: payload.actions });
+        list[i] = Object.assign({}, list[i], { name, match_type: match, conditions: payload.conditions, actions: payload.actions, preconditions: cleanPre });
         await store.setJSON('settings', settings);
         await activity.log(req, { kind: 'edit', homeId, text: 'edited the automation "' + activity.clean(name, 40) + '"' });
         return { ok: true, automationId: id };
       }
       // Gained eWeLink content: store it here, delete the Tuya automation.
-      const entry = { id: appId(), name, enabled: true, match_type: match, conditions: payload.conditions, actions: payload.actions };
+      const entry = { id: appId(), name, enabled: true, match_type: match, conditions: payload.conditions, actions: payload.actions, preconditions: cleanPre };
       list.push(entry);
       await store.setJSON('settings', settings);
       await call('DELETE', `/v1.0/homes/${homeId}/automations/${id}`);

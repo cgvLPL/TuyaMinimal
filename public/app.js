@@ -4,6 +4,7 @@
 
   // Shown in Me > About > Version, newest first. Add an entry with every release.
   const CHANGELOG = [
+    {"v": "2.93.39", "items": ["App automations (the ones with eWeLink devices) can now use sunrise/sunset conditions and time-period preconditions — computed from your home's location."]},
     {"v": "2.93.38", "items": ["App automation runs now always leave a trace in Activity — including when an action fails (for example a device that couldn't be reached), and when delayed actions finish."]},
     {"v": "2.93.37", "items": ["Automations that include an infrared (IR) action or an older Tuya action can now take an eWeLink device too — the app automation engine runs those actions as well."]},
   {"v": "2.93.36", "items": ["eWeLink devices can now be added to scenes and automations. A scene with eWeLink devices runs its eWeLink part when you tap it in this app, and automations that include eWeLink devices run from the app about once a minute."]},

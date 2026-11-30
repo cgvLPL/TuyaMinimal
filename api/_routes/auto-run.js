@@ -10,6 +10,8 @@ const { call, config, TuyaError } = require('../_lib/tuya');
 const { handler } = require('../_lib/http');
 const ew = require('../_lib/ewelink');
 const store = require('../_lib/store');
+const { homeLocation } = require('../_lib/location');
+const { sunEventUTC } = require('../_lib/sun');
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -44,6 +46,66 @@ function timerDue(disp, when) {
   if (once) return lp.date === date;
   const l = /^[01]{7}$/.test(loops) ? loops : '1111111';
   return l[lp.day] === '1';
+}
+
+// The sunrise/sunset instant whose LOCAL date (in tz) is `ymd`, as epoch ms.
+// sunEventUTC works on UTC dates, so try the neighbouring UTC dates and pick the
+// instant that lands on the wanted local date.
+function sunInstant(lat, lon, ymd, isRise, tz) {
+  const base = Date.UTC(+ymd.slice(0, 4), +ymd.slice(4, 6) - 1, +ymd.slice(6, 8));
+  for (const off of [0, -1, 1]) {
+    const d = new Date(base + off * 86400000);
+    const s = '' + d.getUTCFullYear() + String(d.getUTCMonth() + 1).padStart(2, '0') + String(d.getUTCDate()).padStart(2, '0');
+    const ms = sunEventUTC(lat, lon, s, isRise);
+    if (ms == null) continue;
+    if (localParts(tz, new Date(ms)).date === ymd) return ms;
+  }
+  return null;
+}
+
+// Sunrise/sunset condition (entity_type 3, code 'sunsetrise'): due in the minute of
+// the event (plus an optional minute offset), on the days its loops allow.
+function sunDue(disp, loc, when, fallbackTz) {
+  if (!loc) return false;
+  const tz = (disp && disp.timezone_id) || fallbackTz || 'Asia/Jakarta';
+  let lp;
+  try { lp = localParts(tz, when); } catch (e) { lp = localParts('Asia/Jakarta', when); }
+  const loops = String((disp && disp.loops) || '');
+  const l = /^[01]{7}$/.test(loops) ? loops : '1111111';
+  if (l[lp.day] !== '1') return false;
+  const ms = sunInstant(loc.lat, loc.lon, lp.date, String(disp && disp.value) === 'sunrise', tz);
+  if (ms == null) return false;
+  const offset = Number(disp && disp.offset) || 0;
+  return localParts(tz, new Date(ms + offset * 60000)).hm === lp.hm;
+}
+
+// Preconditions (Tuya's only kind: timeCheck). All must hold for the automation to fire.
+function preconditionsMet(a, loc, when) {
+  for (const p of a.preconditions || []) {
+    if (!p || p.cond_type !== 'timeCheck') return false;
+    const d = p.display || p.expr || {};
+    const tz = d.timeZoneId || d.timezone_id || 'Asia/Jakarta';
+    let lp;
+    try { lp = localParts(tz, when); } catch (e) { lp = localParts('Asia/Jakarta', when); }
+    const loops = String(d.loops || '');
+    const l = /^[01]{7}$/.test(loops) ? loops : '1111111';
+    if (l[lp.day] !== '1') return false;
+    if (d.timeInterval === 'allDay') continue;
+    if (d.timeInterval === 'daytime' || d.timeInterval === 'night') {
+      if (!loc) return false;
+      const rise = sunInstant(loc.lat, loc.lon, lp.date, true, tz);
+      const set = sunInstant(loc.lat, loc.lon, lp.date, false, tz);
+      if (rise == null || set == null) return false;
+      const day = when.getTime() >= rise && when.getTime() < set;
+      if (d.timeInterval === 'daytime' ? !day : day) return false;
+      continue;
+    }
+    const start = String(d.start || '00:00').padStart(5, '0');
+    const end = String(d.end || '23:59').padStart(5, '0');
+    const inRange = start <= end ? (lp.hm >= start && lp.hm <= end) : (lp.hm >= start || lp.hm <= end);
+    if (!inRange) return false;
+  }
+  return true;
 }
 
 function cmpVal(cur, op, value) {
@@ -96,6 +158,18 @@ async function run() {
       if (ewIds.has(id)) states[id] = ew.switchStatus(t.params, ew.channelCap(t.uiid));
     }
   }
+
+  // Home locations, resolved lazily (only homes whose automations need the sun).
+  const locByHome = {};
+  async function locFor(homeId) {
+    if (!(homeId in locByHome)) {
+      try { locByHome[homeId] = await homeLocation(homeId); }
+      catch (e) { locByHome[homeId] = null; }
+    }
+    return locByHome[homeId];
+  }
+  const needsSun = (a) => (a.conditions || []).some((c) => Number(c.entity_type) === 3 && c.display && c.display.code === 'sunsetrise')
+    || (a.preconditions || []).some((p) => { const d = (p && (p.display || p.expr)) || {}; return d.timeInterval === 'daytime' || d.timeInterval === 'night'; });
 
   const prev = await store.getJSON('auto:prev', {});
   const newPending = [];
@@ -187,9 +261,13 @@ async function run() {
   const firedNames = [];
   for (const a of autos) {
     if (now - (meta.fired[a.id] || 0) < 90000) continue;
+    const loc = needsSun(a) ? await locFor(a.homeId) : null;
+    if (!preconditionsMet(a, loc, new Date(now))) continue;
+    const timerTz = ((a.conditions || []).find((c) => Number(c.entity_type) === 6 && c.display && c.display.timezone_id) || {}).display;
     const conds = (a.conditions || []).map((c) => {
       const type = Number(c.entity_type), disp = c.display || {};
       if (type === 6) { const due = timerDue(disp, new Date(now)); return { ok: due, edge: false, due }; }
+      if (type === 3 && disp.code === 'sunsetrise') { const due = sunDue(disp, loc, new Date(now), timerTz && timerTz.timezone_id); return { ok: due, edge: false, due }; }
       if (type === 1) {
         const cur = (states[String(c.entity_id)] || {})[disp.code];
         if (cur === undefined) return { ok: false, edge: false, due: false };
