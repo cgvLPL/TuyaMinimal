@@ -103,23 +103,29 @@ async function run() {
 
   async function runEwAssigned(actions, homeId) {
     const assigned = new Set(((settings.ewelinkHomes || {})[homeId]) || []);
-    await ew.runActions((actions || []).filter((a) => assigned.has(a.deviceId)));
+    const r = await ew.runActions((actions || []).filter((a) => assigned.has(a.deviceId)));
+    return (r && r.failed) || [];
   }
   // Same logic as scene.js: app scenes run their eWeLink actions here; Tuya
   // scenes trigger on Tuya's cloud, then the stored eWeLink overlay runs here.
   async function runSceneActions(sceneId, homeId) {
     if (String(sceneId).startsWith('app-')) {
       const sc = ((settings.appScenes || {})[homeId] || []).find((s) => s.id === sceneId);
-      if (sc) await runEwAssigned(sc.actions, homeId);
-      return;
+      if (sc) return runEwAssigned(sc.actions, homeId);
+      return [];
     }
     await call('POST', `/v1.0/homes/${homeId}/scenes/${sceneId}/trigger`);
     const overlay = (settings.sceneEw || {})[sceneId];
-    if (overlay && overlay.length) await runEwAssigned(overlay, homeId);
+    if (overlay && overlay.length) return runEwAssigned(overlay, homeId);
+    return [];
   }
 
+  // Runs actions in order; returns a list of failures ({executor, entity_id}) so the
+  // caller can leave a trace in Activity. eWeLink failures arrive via runActions'
+  // {failed} list (it doesn't throw), everything else via the catch.
   async function runActions(actions, homeId, autoName) {
     const list = actions || [];
+    const failures = [];
     for (let i = 0; i < list.length; i++) {
       const a = list[i];
       try {
@@ -127,15 +133,17 @@ async function run() {
           const p = a.executor_property || {};
           const secs = (Number(p.hours) || 0) * 3600 + (Number(p.minutes) || 0) * 60 + (Number(p.seconds) || 0);
           newPending.push({ fireAt: Date.now() + secs * 1000, homeId, autoName, actions: list.slice(i + 1) });
-          return;
+          return failures;
         }
         if (a.action_executor === 'dpIssue' || a.action_executor === 'device_issue' || a.action_executor === 'irIssue' || a.action_executor === 'irIssueVii') {
           const commands = Object.entries(a.executor_property || {}).map(([code, value]) => ({ code, value }));
           await call('POST', `/v1.0/devices/${a.entity_id}/commands`, { commands });
         } else if (a.action_executor === 'ewIssue') {
-          await ew.runActions([{ deviceId: a.entity_id, props: a.executor_property || {} }]);
+          const r = await ew.runActions([{ deviceId: a.entity_id, props: a.executor_property || {} }]);
+          if (r && r.failed && r.failed.length) failures.push({ executor: a.action_executor, entity_id: a.entity_id });
         } else if (a.action_executor === 'ruleTrigger') {
-          await runSceneActions(a.entity_id, homeId);
+          const failed = await runSceneActions(a.entity_id, homeId);
+          for (const id of failed) failures.push({ executor: 'ewIssue', entity_id: id });
         } else if (a.action_executor === 'ruleEnable' || a.action_executor === 'ruleDisable') {
           const on = a.action_executor === 'ruleEnable';
           if (String(a.entity_id).startsWith('app-')) {
@@ -145,15 +153,35 @@ async function run() {
             await call('PUT', `/v1.0/homes/${homeId}/automations/${a.entity_id}/actions/${on ? 'enable' : 'disable'}`);
           }
         }
-      } catch (e) { console.error('auto-run action:', a.action_executor, e && e.message); }
+      } catch (e) {
+        console.error('auto-run action:', a.action_executor, e && e.message);
+        failures.push({ executor: a.action_executor, entity_id: a.entity_id });
+      }
+    }
+    return failures;
+  }
+
+  // Activity entries are best-effort but no longer silent: a failed write is logged
+  // so a missing entry can be diagnosed from the function logs.
+  async function logActivity(homeId, text) {
+    try {
+      await store.addActivity({ userName: 'Automation', homeId, kind: 'automation', text });
+    } catch (e) { console.error('auto-run activity log:', e && e.message); }
+  }
+  async function logFailures(homeId, autoName, failures) {
+    for (const f of failures || []) {
+      await logActivity(homeId, 'an action in "' + String(autoName || '').slice(0, 60) + '" failed (' + f.executor + ')');
     }
   }
 
   // Delayed leftovers from earlier runs that are due now.
   const stillPending = [];
   for (const item of pending) {
-    if (item && item.fireAt <= now) await runActions(item.actions, item.homeId, item.autoName);
-    else if (item) stillPending.push(item);
+    if (item && item.fireAt <= now) {
+      const failures = await runActions(item.actions, item.homeId, item.autoName);
+      await logActivity(item.homeId, 'finished the delayed actions of "' + String(item.autoName || '').slice(0, 60) + '"');
+      await logFailures(item.homeId, item.autoName, failures);
+    } else if (item) stillPending.push(item);
   }
 
   const firedNames = [];
@@ -180,10 +208,9 @@ async function run() {
     if (!fire) continue;
     meta.fired[a.id] = now;
     firedNames.push(a.name || '');
-    await runActions(a.actions, a.homeId, a.name || '');
-    try {
-      await store.addActivity({ userName: 'Automation', homeId: a.homeId, kind: 'automation', text: 'ran the automation "' + String(a.name || '').slice(0, 60) + '"' });
-    } catch (e) { /* the activity log is best-effort */ }
+    await logActivity(a.homeId, 'ran the automation "' + String(a.name || '').slice(0, 60) + '"');
+    const failures = await runActions(a.actions, a.homeId, a.name || '');
+    await logFailures(a.homeId, a.name || '', failures);
   }
 
   for (const k of Object.keys(meta.fired)) if (now - meta.fired[k] > 86400000) delete meta.fired[k];

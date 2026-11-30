@@ -2,6 +2,10 @@
 
 Newest first. The same list is in the app under **Me → About → Version**.
 
+## 2.93.38
+
+- App automation runs now reliably appear in Activity: the "ran the automation" entry is written before actions execute (so slow or failing actions can't swallow it), failed actions get their own Activity entry, delayed-action completions are logged, and a failed Activity write is no longer silent in the server logs.
+
 ## 2.93.37
 
 - App automations now also run infrared (IR) actions and the older `device_issue` action format, so an existing automation containing one of those (e.g. an AC set up in the Tuya app) can take an eWeLink device without the "action type isn't supported" error. The error now names the unsupported type when one remains.
