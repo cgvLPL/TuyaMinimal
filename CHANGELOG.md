@@ -2,6 +2,10 @@
 
 Newest first. The same list is in the app under **Me → About → Version**.
 
+## 2.93.41
+
+- Re-applied the 2.93.02 short-screen fix (lost in the 2.93.11 rollback lineage): on phone screens up to 700px tall the top spacing tightens, and up to 600px the device cards shrink a little, so the last card clears the floating tab bar (iPhone 7 / Display Zoom). Taller phones are untouched.
+
 ## 2.93.40
 
 - Mixed scenes: eWeLink actions placed after a wait now run after that wait (previously they fired immediately). The cumulative wait is recorded on each stored eWeLink action at save time (`delay` in the sceneEw overlay); delayed actions run through the automation runner's pending queue. Applies both to tapped scenes and scenes run by app automations. Scenes saved before this version keep the old immediate behaviour until re-saved. Waits in eWeLink-only scenes are still rejected at save.

@@ -3598,3 +3598,21 @@ html[data-bg] { background-color: #000000; }
 
 /* 2.93.21: bigger AC temperature on the thermostat tile (was clamp(40px, 11vw, 56px), 44px on an iPhone) */
 .ac-big-num { font-size: clamp(52px, 15vw, 72px); }
+
+/* 2.93.02: short phone screens (iPhone 7, esp. with Display Zoom at 320x568):
+   the frozen top plus the device grid can run taller than the viewport, so the
+   last card ends up behind the floating tab bar at rest. Tighten the top
+   spacing so a short list fits and the last card clears the bar. */
+@media (max-width: 899px) and (max-height: 700px) {
+  .hello { margin-bottom: 6px; }
+  .room-pills { padding-bottom: 8px; }
+  .summaries { padding-top: 4px; padding-bottom: 8px; }
+  .section-head { margin-top: 0; }
+  .dv-top .section-head { margin-bottom: 4px; }
+  .dv-scroll { padding-top: 8px; }
+}
+/* On the shortest screens the cards themselves shrink a little too. */
+@media (max-width: 899px) and (max-height: 600px) {
+  .grid { gap: 10px; }
+  .grid > .card.compact { height: 64px; }
+}
