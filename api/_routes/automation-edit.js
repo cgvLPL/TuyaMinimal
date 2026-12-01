@@ -47,7 +47,7 @@ function cleanConditions(list) {
       }
     }
     if (type === 1 && !['==', '>', '<'].includes(display.operator)) throw bad('Invalid comparison.');
-    if (type === 3 && !/^[A-Za-z]{1,20}$/.test(String(display.code || ''))) throw bad('Invalid weather condition.');
+    if (type === 3 && !/^[A-Za-z0-9]{1,20}$/.test(String(display.code || ''))) throw bad('Invalid weather condition.');
     const out = { entity_type: type, entity_id: id, order_num: i + 1, display };
     // Weather conditions carry the city's name, which the Tuya app shows.
     if (type === 3 && typeof c.entity_name === 'string' && c.entity_name.trim()) out.entity_name = c.entity_name.trim().slice(0, 60);
@@ -128,10 +128,11 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
   const ewInvolved = payload.conditions.some((c) => String(c.entity_id).startsWith('ew-')) || hasEw(payload.actions);
   if (ewInvolved) {
     if (!store.enabled()) throw new TuyaError('eWeLink automations need storage. See the README section "Sync and users".', 'no_storage', 503);
-    const badCond = payload.conditions.find((c) => ![1, 6].includes(c.entity_type) && !(c.entity_type === 3 && c.display && c.display.code === 'sunsetrise'));
+    const WX_CODES = ['sunsetrise', 'temp', 'humidity', 'condition', 'windSpeed', 'pm25', 'aqi'];
+    const badCond = payload.conditions.find((c) => ![1, 6].includes(c.entity_type) && !(c.entity_type === 3 && c.display && WX_CODES.includes(c.display.code)));
     if (badCond) throw bad(badCond.entity_type === 3
-      ? 'Weather conditions (temperature, humidity…) aren\'t supported in app automations yet — sunrise/sunset is.'
-      : 'App automations can only use time, device and sunrise/sunset conditions for now.');
+      ? 'That weather condition (' + String((badCond.display && badCond.display.code) || '?').slice(0, 30) + ') isn\'t supported in app automations yet.'
+      : 'App automations can only use time, device and weather conditions for now.');
     if (![1, 2].includes(match)) throw bad('Custom condition rules aren\'t supported in app automations yet.');
     const preconditions = Array.isArray(body.preconditions) ? body.preconditions : [];
     if (preconditions.length > 5) throw bad('Too many preconditions.');

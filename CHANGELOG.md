@@ -2,9 +2,9 @@
 
 Newest first. The same list is in the app under **Me → About → Version**.
 
-## 2.93.41
+## 2.93.42
 
-- Re-applied the 2.93.02 short-screen fix (lost in the 2.93.11 rollback lineage): on phone screens up to 700px tall the top spacing tightens, and up to 600px the device cards shrink a little, so the last card clears the floating tab bar (iPhone 7 / Display Zoom). Taller phones are untouched.
+- App automations now support weather conditions (entity_type 3: `temp`, `humidity`, `condition`, `windSpeed`, `pm25`, `aqi`). Readings come from Open-Meteo at the home's location (cached 10 minutes in KV `auto:wx:<homeId>`), are stored in the prev-state snapshot under the condition's city id, and fire on the edge like device conditions. Humidity compares as a band (dry/comfortable/humid) or a percentage; `condition` covers sunny/cloudy/rainy/snowy plus `polluted` (US AQI > 100); pm25/aqi accept numbers or band words (good/moderate/unhealthy/very unhealthy/hazardous). Other weather codes are still rejected, now with an error naming the code. (2.93.41 is the separate iPhone 7 short-screen build.)
 
 ## 2.93.40
 

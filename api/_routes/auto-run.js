@@ -13,6 +13,7 @@ const store = require('../_lib/store');
 const { homeLocation } = require('../_lib/location');
 const { ewDelayPlan, ewToAutoAction } = require('../_lib/rules');
 const { sunEventUTC } = require('../_lib/sun');
+const { currentWeather } = require('../_lib/weather');
 
 const DAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
@@ -117,6 +118,29 @@ function cmpVal(cur, op, value) {
   return String(cur) === String(value);
 }
 
+// Air-quality bands for pm25/aqi conditions saved with word values. Returned without
+// spaces or case so 'veryUnhealthy', 'very unhealthy' and 'Very Unhealthy' all match
+// (the condition's value is normalised the same way before comparing).
+function airBand(code, n) {
+  const v = Number(n);
+  if (!Number.isFinite(v)) return undefined;
+  const cuts = code === 'pm25' ? [12, 35, 55, 150] : [50, 100, 150, 200];
+  const names = ['good', 'moderate', 'unhealthy', 'veryunhealthy', 'hazardous'];
+  for (let i = 0; i < cuts.length; i++) if (v <= cuts[i]) return names[i];
+  return names[4];
+}
+
+// The value a weather condition compares against, picked from a weather state.
+// The same pick for current and previous states keeps the edge test honest.
+function wxPick(s, disp) {
+  if (!s) return undefined;
+  const code = disp.code;
+  if (code === 'humidity') return typeof disp.value === 'string' ? s.humidity : s.humidityPct;
+  if (code === 'condition' && disp.value === 'polluted') return s.aqi == null ? undefined : s.aqi > 100;
+  if ((code === 'pm25' || code === 'aqi') && typeof disp.value === 'string') return airBand(code, s[code]);
+  return s[code];
+}
+
 async function run() {
   const now = Date.now();
   const meta = await store.getJSON('auto:meta', {});
@@ -171,6 +195,35 @@ async function run() {
   }
   const needsSun = (a) => (a.conditions || []).some((c) => Number(c.entity_type) === 3 && c.display && c.display.code === 'sunsetrise')
     || (a.preconditions || []).some((p) => { const d = (p && (p.display || p.expr)) || {}; return d.timeInterval === 'daytime' || d.timeInterval === 'night'; });
+
+  // Weather conditions (entity_type 3 besides sunsetrise): one Open-Meteo reading per
+  // home, cached 10 minutes, stored under each condition's city id so the prev-state
+  // snapshot and edge logic work exactly like device conditions.
+  const wxNeeds = {};
+  for (const a of autos) for (const c of a.conditions || []) {
+    if (Number(c.entity_type) !== 3 || !c.display || c.display.code === 'sunsetrise') continue;
+    const n = wxNeeds[a.homeId] = wxNeeds[a.homeId] || { cityIds: new Set(), needAir: false };
+    n.cityIds.add(String(c.entity_id));
+    if (c.display.code === 'pm25' || c.display.code === 'aqi' || (c.display.code === 'condition' && c.display.value === 'polluted')) n.needAir = true;
+  }
+  for (const [homeId, n] of Object.entries(wxNeeds)) {
+    const loc = await locFor(homeId);
+    if (!loc) continue;
+    let wx = await store.getJSON('auto:wx:' + homeId, null);
+    if (!wx || (n.needAir && !wx.air)) {
+      try {
+        const fresh = await currentWeather(loc.lat, loc.lon, n.needAir);
+        wx = Object.assign({ at: Date.now(), air: !!n.needAir }, fresh);
+        await store.setJSON('auto:wx:' + homeId, wx, 600);
+      } catch (e) {
+        console.error('auto-run weather:', e && e.message);
+        wx = null;
+      }
+    }
+    if (!wx) continue;
+    const st = { temp: wx.temp, humidity: wx.humidityBand, humidityPct: wx.humidityPct, condition: wx.sky, windSpeed: wx.windSpeed, pm25: wx.pm25, aqi: wx.aqi };
+    for (const cityId of n.cityIds) states[cityId] = st;
+  }
 
   const prev = await store.getJSON('auto:prev', {});
   const newPending = [];
@@ -280,6 +333,17 @@ async function run() {
       const type = Number(c.entity_type), disp = c.display || {};
       if (type === 6) { const due = timerDue(disp, new Date(now)); return { ok: due, edge: false, due }; }
       if (type === 3 && disp.code === 'sunsetrise') { const due = sunDue(disp, loc, new Date(now), timerTz && timerTz.timezone_id); return { ok: due, edge: false, due }; }
+      if (type === 3) {
+        const cur = wxPick(states[String(c.entity_id)], disp);
+        if (cur === undefined) return { ok: false, edge: false, due: false };
+        const rawValue = (disp.code === 'condition' && disp.value === 'polluted') ? true : disp.value;
+        const value = typeof rawValue === 'string' ? rawValue.toLowerCase().replace(/[\s_-]/g, '') : rawValue;
+        const op = disp.operator || '==';
+        const okNow = cmpVal(cur, op, value);
+        const prevVal = wxPick(prev[String(c.entity_id)], disp);
+        const edge = okNow && prevVal !== undefined && !cmpVal(prevVal, op, value);
+        return { ok: okNow, edge, due: false };
+      }
       if (type === 1) {
         const cur = (states[String(c.entity_id)] || {})[disp.code];
         if (cur === undefined) return { ok: false, edge: false, due: false };

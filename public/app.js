@@ -4,7 +4,7 @@
 
   // Shown in Me > About > Version, newest first. Add an entry with every release.
   const CHANGELOG = [
-    {"v": "2.93.41", "items": ["Short phone screens (iPhone 7 and similar): tighter top spacing and slightly smaller cards so the last device card no longer hides behind the tab bar."]},
+    {"v": "2.93.42", "items": ["App automations can now use weather conditions — outside temperature, humidity, sky, wind and air quality at your home."]},
     {"v": "2.93.40", "items": ["Waits in mixed scenes now delay the eWeLink part too — an eWeLink action placed after a wait runs after that wait, whether the scene is tapped or run by an automation."]},
     {"v": "2.93.39", "items": ["App automations (the ones with eWeLink devices) can now use sunrise/sunset conditions and time-period preconditions — computed from your home's location."]},
     {"v": "2.93.38", "items": ["App automation runs now always leave a trace in Activity — including when an action fails (for example a device that couldn't be reached), and when delayed actions finish."]},
