@@ -4,6 +4,7 @@
 
   // Shown in Me > About > Version, newest first. Add an entry with every release.
   const CHANGELOG = [
+    {"v": "2.93.44", "items": ["Scenes and automations saved before brand minimums existed now respect them too — an old 16° for a Daikin is raised to 18° when it runs, and fixed for good when you open and re-save it."]},
     {"v": "2.93.43", "items": ["Air conditioners now stop at their brand's lowest temperature — for example a Daikin stops at 18° instead of 16°."]},
     {"v": "2.93.42", "items": ["App automations can now use weather conditions — outside temperature, humidity, sky, wind and air quality at your home."]},
     {"v": "2.93.40", "items": ["Waits in mixed scenes now delay the eWeLink part too — an eWeLink action placed after a wait runs after that wait, whether the scene is tapped or run by an automation."]},
@@ -4430,6 +4431,7 @@
   // AC over IR: every change sends the full set of settings, debounced for quick taps.
   const irPending = {};
   function sendIrAc(d, patch) {
+    if (typeof patch.temp === 'number') patch = Object.assign({}, patch, { temp: clamp(patch.temp, acBrandMin(d.ir.brand), 30) });
     const st2 = d.ir.state || (d.ir.state = { power: false, mode: 0, temp: 24, wind: 0 });
     if (!irPending[d.id]) irPending[d.id] = { before: Object.assign({}, st2), changed: new Set() };
     for (const k of Object.keys(patch)) if (st2[k] !== patch[k]) irPending[d.id].changed.add(k);
@@ -5020,7 +5022,13 @@
           return { type: 'raw', raw: { action_executor: a.executor, entity_id: a.entity, executor_property: a.props || {} }, disp: a.display || null };
         }
       }
-      if (d && sceneEligible(d)) return { type: 'device', deviceId: d.id, props: Object.assign({}, a.props) };
+      if (d && sceneEligible(d)) {
+        const props = Object.assign({}, a.props);
+        // Temperatures saved before brand minimums existed are raised on open,
+        // so the editor shows (and re-saving stores) the brand's floor.
+        if (d.ir && d.ir.ac && typeof props.T === 'number') props.T = clamp(props.T, acBrandMin(d.ir.brand), 30);
+        return { type: 'device', deviceId: d.id, props };
+      }
       return { type: 'raw', raw: { action_executor: a.executor, entity_id: a.entity || undefined, executor_property: a.props || {} }, disp: a.display || null };
     });
   }
@@ -5549,6 +5557,7 @@
         const d = findDevice(it.deviceId);
         if (!d) return 'Remove the device that\'s no longer in this home.';
         if (!Object.keys(it.props).length) return 'Choose what ' + d.name + ' should do.';
+        if (d.ir && d.ir.ac && typeof it.props.T === 'number') it.props.T = clamp(it.props.T, acBrandMin(d.ir.brand), 30);
         out.push({ action_executor: (d.ew || String(d.id).startsWith('ew-')) ? 'ewIssue' : 'dpIssue', entity_id: d.id, executor_property: it.props });
       }
     }

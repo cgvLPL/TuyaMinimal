@@ -12,6 +12,8 @@ const ew = require('../_lib/ewelink');
 const store = require('../_lib/store');
 const { homeLocation } = require('../_lib/location');
 const { ewDelayPlan, ewToAutoAction } = require('../_lib/rules');
+const { clampIrTemp, remotesOf } = require('../_lib/acbrand');
+const IR_HUBS = ['wnykq', 'hwktwkq'];  // universal IR remote / IR hub categories (as in state.js)
 const { sunEventUTC } = require('../_lib/sun');
 const { currentWeather } = require('../_lib/weather');
 
@@ -259,6 +261,25 @@ async function run() {
     return failed;
   }
 
+  // IR remote brands, resolved lazily (only when an IR action actually runs) so
+  // stored temperatures below a brand's floor can be raised at execution time.
+  // Any failure leaves the map empty and actions run exactly as stored.
+  let brandByRemote = null;
+  async function irBrand(entityId) {
+    if (!brandByRemote) {
+      brandByRemote = {};
+      try {
+        const { uid } = config();
+        const list = await call('GET', `/v1.0/users/${uid}/devices`);
+        for (const h of (list || []).filter((d) => IR_HUBS.includes(d.category))) {
+          const rems = await remotesOf(h.id).catch(() => []);
+          for (const r of rems || []) brandByRemote[String(r.remote_id)] = r.brand_name || null;
+        }
+      } catch (e) { console.error('auto-run ir brands:', e && e.message); }
+    }
+    return brandByRemote[String(entityId)] || null;
+  }
+
   // Runs actions in order; returns a list of failures ({executor, entity_id}) so the
   // caller can leave a trace in Activity. eWeLink failures arrive via runActions'
   // {failed} list (it doesn't throw), everything else via the catch.
@@ -275,7 +296,9 @@ async function run() {
           return failures;
         }
         if (a.action_executor === 'dpIssue' || a.action_executor === 'device_issue' || a.action_executor === 'irIssue' || a.action_executor === 'irIssueVii') {
-          const commands = Object.entries(a.executor_property || {}).map(([code, value]) => ({ code, value }));
+          let props = a.executor_property || {};
+          if (typeof props.T === 'number') props = clampIrTemp(props, await irBrand(a.entity_id));
+          const commands = Object.entries(props).map(([code, value]) => ({ code, value }));
           await call('POST', `/v1.0/devices/${a.entity_id}/commands`, { commands });
         } else if (a.action_executor === 'ewIssue') {
           const r = await ew.runActions([{ deviceId: a.entity_id, props: a.executor_property || {} }]);

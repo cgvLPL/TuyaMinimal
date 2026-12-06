@@ -8,6 +8,7 @@ const { call, TuyaError } = require('../_lib/tuya');
 const { handler, requireId } = require('../_lib/http');
 const access = require('../_lib/access');
 const activity = require('../_lib/activity');
+const { acBrandMin, brandOf } = require('../_lib/acbrand');
 
 const int = (v, min, max, label) => {
   const n = Number(v);
@@ -62,6 +63,11 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
       wind: int(body.wind, 0, 3, 'fan speed')
     };
     const changed = Array.isArray(body.changed) ? body.changed.filter((c) => ['power', 'mode', 'temp', 'wind'].includes(c)) : [];
+    // A temperature below the AC brand's floor (e.g. 16° for a Daikin, saved by
+    // an old scene or a stale client) is raised to the floor, never sent as is.
+    if (viaHub) {
+      try { cmd.temp = Math.max(cmd.temp, acBrandMin(await brandOf(hubId, remoteId))); } catch (e) { /* brand unknown: send as asked */ }
+    }
     let route = 'hub';
     if (viaHub) {
       try {

@@ -2,6 +2,10 @@
 
 Newest first. The same list is in the app under **Me → About → Version**.
 
+## 2.93.44
+
+- Brand minimums (2.93.43) now also apply to temperatures stored before they existed. Client: `sendIrAc` clamps every IR send; opening a scene/automation in the editor raises a stored IR `T` below the brand floor (re-saving persists it, including into Tuya's copy of Tuya scenes); `editorActions` clamps again at save. Server: `/api/ir` raises `temp` to the brand floor on the hub route (brand from the shared persisted remotes cache, new `api/_lib/acbrand.js`); app automations clamp `T` at execution in auto-run (brands resolved lazily, failures leave actions as stored). Tuya-cloud automations/scenes still run Tuya's stored values until edited and re-saved in this app — nothing can intercept those. Non-simple IR actions kept "raw" in the editor are untouched, as before.
+
 ## 2.93.43
 
 - IR air conditioners now stop at their brand's lowest settable temperature (cooling, °C) instead of a fixed 16°: Daikin / Mitsubishi Heavy / Fujitsu (incl. General) / LG 18°, Midea / Toshiba / Carrier 17°, Panasonic / Mitsubishi Electric / Samsung / Gree / Sharp / Hitachi / TCL / Hisense / Haier / Aqua / Polytron / Changhong / AUX / York / Sanyo / Electrolux and unknown brands 16°. Applied on the AC dial (phone page and wall tablet), the +/− steppers, and the scene/automation editor. WiFi ACs keep using their device-reported range. Scenes saved earlier with a lower temperature keep it until re-saved.
