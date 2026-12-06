@@ -2,6 +2,10 @@
 
 Newest first. The same list is in the app under **Me → About → Version**.
 
+## 2.93.43
+
+- IR air conditioners now stop at their brand's lowest settable temperature (cooling, °C) instead of a fixed 16°: Daikin / Mitsubishi Heavy / Fujitsu (incl. General) / LG 18°, Midea / Toshiba / Carrier 17°, Panasonic / Mitsubishi Electric / Samsung / Gree / Sharp / Hitachi / TCL / Hisense / Haier / Aqua / Polytron / Changhong / AUX / York / Sanyo / Electrolux and unknown brands 16°. Applied on the AC dial (phone page and wall tablet), the +/− steppers, and the scene/automation editor. WiFi ACs keep using their device-reported range. Scenes saved earlier with a lower temperature keep it until re-saved.
+
 ## 2.93.42
 
 - App automations now support weather conditions (entity_type 3: `temp`, `humidity`, `condition`, `windSpeed`, `pm25`, `aqi`). Readings come from Open-Meteo at the home's location (cached 10 minutes in KV `auto:wx:<homeId>`), are stored in the prev-state snapshot under the condition's city id, and fire on the edge like device conditions. Humidity compares as a band (dry/comfortable/humid) or a percentage; `condition` covers sunny/cloudy/rainy/snowy plus `polluted` (US AQI > 100); pm25/aqi accept numbers or band words (good/moderate/unhealthy/very unhealthy/hazardous). Other weather codes are still rejected, now with an error naming the code. (2.93.41 is the separate iPhone 7 short-screen build.)

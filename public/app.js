@@ -4,6 +4,7 @@
 
   // Shown in Me > About > Version, newest first. Add an entry with every release.
   const CHANGELOG = [
+    {"v": "2.93.43", "items": ["Air conditioners now stop at their brand's lowest temperature — for example a Daikin stops at 18° instead of 16°."]},
     {"v": "2.93.42", "items": ["App automations can now use weather conditions — outside temperature, humidity, sky, wind and air quality at your home."]},
     {"v": "2.93.40", "items": ["Waits in mixed scenes now delay the eWeLink part too — an eWeLink action placed after a wait runs after that wait, whether the scene is tapped or run by an automation."]},
     {"v": "2.93.39", "items": ["App automations (the ones with eWeLink devices) can now use sunrise/sunset conditions and time-period preconditions — computed from your home's location."]},
@@ -5799,12 +5800,27 @@
     return 'cool';
   }
   // The thermostat (arc dial, mode symbols, fan for IR ACs): used by wall tablet mode and every AC screen.
+  // The lowest temperature each AC brand's remote will accept (cooling, °C).
+  // IR ACs stop at their brand's floor instead of a one-size 16°.
+  const AC_BRAND_MIN = [
+    ['daikin', 18], ['mitsubishi heavy', 18], ['fujitsu', 18], ['general', 18], ['lg', 18],
+    ['midea', 17], ['toshiba', 17], ['carrier', 17],
+    ['panasonic', 16], ['mitsubishi', 16], ['samsung', 16], ['gree', 16], ['sharp', 16],
+    ['hitachi', 16], ['tcl', 16], ['hisense', 16], ['haier', 16], ['aqua', 16],
+    ['polytron', 16], ['changhong', 16], ['aux', 16], ['york', 16], ['sanyo', 16], ['electrolux', 16]
+  ];
+  function acBrandMin(brand) {
+    const b = String(brand || '').toLowerCase();
+    for (const [name, min] of AC_BRAND_MIN) if (b.includes(name)) return min;
+    return 16;
+  }
   function acThermo(d, sfx) {
     const id = esc(d.id), ir = kindOf(d) === 'irac', on = isOn(d), dis = d.online ? '' : ' disabled';
     let set, room = null, hum = null, unit = '°C', min = 16, max = 30, step = 1, rows = [], fan = '';
     if (ir) {
       const st2 = d.ir.state || { power: false, mode: 0, temp: 24, wind: 0 };
       set = st2.temp;
+      min = acBrandMin(d.ir.brand);
       const hub = d.ir.hub ? findDevice(d.ir.hub) : null;
       room = hub ? (scaled(hub, 'va_temperature', true) ?? scaled(hub, 'temp_current', true)) : null;
       hum = hub ? scaled(hub, 'va_humidity', false) : null;
@@ -5828,6 +5844,7 @@
       }
     }
     if (set == null) set = min;
+    set = clamp(set, min, max);
     const theme = acTheme(d), a = kaAngle(set, min, max), [tx, ty] = kaPoint(a);
     let curDot = '';
     if (room != null && room >= min && room <= max) {
@@ -7617,7 +7634,7 @@ function kClockPicker() {
         break;
       }
       case 'irtemp':
-        if (d && d.ir) sendIrAc(d, { power: true, temp: clamp((d.ir.state ? d.ir.state.temp : 24) + Number(el.dataset.delta), 16, 30) });
+        if (d && d.ir) sendIrAc(d, { power: true, temp: clamp((d.ir.state ? d.ir.state.temp : 24) + Number(el.dataset.delta), acBrandMin(d.ir.brand), 30) });
         break;
       case 'irmode': if (d && d.ir) sendIrAc(d, { power: true, mode: Number(el.dataset.v) }); break;
       case 'ac-off': {
@@ -7795,7 +7812,8 @@ function kClockPicker() {
       }
       case 'se-irtemp': {
         const it = S.editor.items[Number(el.dataset.i)];
-        it.props.T = clamp(Number(it.props.T != null ? it.props.T : 24) + Number(el.dataset.delta), 16, 30);
+        const dev = it && findDevice(it.deviceId);
+        it.props.T = clamp(Number(it.props.T != null ? it.props.T : 24) + Number(el.dataset.delta), dev && dev.ir ? acBrandMin(dev.ir.brand) : 16, 30);
         render(); break;
       }
       case 'se-irkey': {
