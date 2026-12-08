@@ -14,6 +14,7 @@ const routes = {
   'room-move': require('./_routes/room-move'),
   ir: require('./_routes/ir'),
   login: require('./_routes/login'),
+  account: require('./_routes/account'),
   logout: require('./_routes/logout'),
   users: require('./_routes/users'),
   settings: require('./_routes/settings'),

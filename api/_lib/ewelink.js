@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const store = require('./store');
 const { cached } = require('./cache');
 const { TuyaError } = require('./tuya');
+const ctx = require('./context');
 
 const HOSTS = {
   as: 'https://as-apia.coolkit.cc',   // Asia (Ray's account)
@@ -41,6 +42,9 @@ const APP_PAIRS = [
 ];
 
 function mode() {
+  // v1 multi-household: eWeLink belongs to the owner household only. Public
+  // households must never see or control the owner's eWeLink devices.
+  if (!ctx.isOwnerTenant()) return null;
   if (process.env.EWELINK_EMAIL && process.env.EWELINK_PASSWORD) return 'unofficial';
   if (process.env.EWELINK_APPID && process.env.EWELINK_APPSECRET) return 'official';
   return null;

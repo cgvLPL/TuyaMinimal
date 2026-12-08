@@ -4,6 +4,7 @@
 
   // Shown in Me > About > Version, newest first. Add an entry with every release.
   const CHANGELOG = [
+    {"v": "2.94.00", "items": ["Home now supports many households: anyone can create an account with email and password, connect their own Tuya Cloud project in the setup wizard, and control only their own home. The original household keeps working exactly as before."]},
     {"v": "2.93.44", "items": ["Scenes and automations saved before brand minimums existed now respect them too — an old 16° for a Daikin is raised to 18° when it runs, and fixed for good when you open and re-save it."]},
     {"v": "2.93.43", "items": ["Air conditioners now stop at their brand's lowest temperature — for example a Daikin stops at 18° instead of 16°."]},
     {"v": "2.93.42", "items": ["App automations can now use weather conditions — outside temperature, humidity, sky, wind and air quality at your home."]},
@@ -1139,8 +1140,13 @@
     floor: store.get('floor') || 'all',  // floor shown on Home ('all' or a floor id)  // wall tablet mode's room (separate from the Home tab)
     data: null,
     loading: false,
-    gate: null,          // null | 'login' | 'setup'
+    gate: null,          // null | 'login' | 'setup' | 'account-setup'
     gateError: '',
+    authMode: 'login',   // login | signup | reset | reset-token
+    resetToken: '',
+    account: null,       // public household account status (null = owner household)
+    accountCfg: null,    // { signup, emailVerification, turnstileSiteKey }
+    accountBusy: false,
     room: 'All',
     specs: {},           // deviceId -> { codes, writable } | 'loading'
     sceneState: {},      // sceneId -> 'running' | 'done'
@@ -1275,7 +1281,7 @@
     if (h === 'scenes' || h === 'me') return { view: h };
     return { view: 'devices' };
   }
-  const ME_PAGES = ['people', 'appearance', 'settings', 'about', 'attention', 'floors', 'ewelink'];
+  const ME_PAGES = ['people', 'appearance', 'settings', 'about', 'attention', 'floors', 'ewelink', 'account'];
   function inEditor() { const v = route().view; return v === 'scene-edit' || v === 'auto-edit'; }
   function go(hash) {
     if (location.hash === '#' + hash) render(); else location.hash = hash;
@@ -1421,6 +1427,9 @@
           ? 'Your app password was changed on the server. Enter the new one, then set up your PIN again.'
           : 'Please sign in again.';
         S.key = ''; store.del('appKey');
+      } else if (e.code === 'needs_setup') {
+        S.gate = 'account-setup'; S.gateError = '';
+        loadAccountStatus();
       } else if (e.code === 'not_configured') {
         S.gate = 'setup'; S.gateError = e.message;
       } else {
@@ -6897,7 +6906,8 @@ function kClockPicker() {
       html += chevRow('tab', 'people', 'people-open', 'People', n ? n + (n === 1 ? ' person' : ' people') : '');
     }
     html += chevRow('tab', 'icons', 'icons-open', 'Device icons', '');
-    html += chevRow('tab', 'ewelink', 'ewelink-open', 'eWeLink', S.ewelink && S.ewelink !== 'loading' ? (S.ewelink.linked ? 'Linked' : 'Not linked') : '');
+    if (!isTenant()) html += chevRow('tab', 'ewelink', 'ewelink-open', 'eWeLink', S.ewelink && S.ewelink !== 'loading' ? (S.ewelink.linked ? 'Linked' : 'Not linked') : '');
+    if (isTenant()) html += chevRow('tab', 'account', 'account-open', 'Account', S.account && S.account.email ? S.account.email : '');
     if (data && (data.rooms || []).length) { const fl = floorCfg(data.homeId).list.length; html += chevRow('tab', 'floors', 'floors-open', 'Floors', fl ? fl + (fl === 1 ? ' floor' : ' floors') : 'Off'); }
     html += chevRow('kiosk-enter', null, 'kiosk-open', 'HomeView', 'Clock, scenes, devices');
     html += '</div>';
@@ -6913,6 +6923,37 @@ function kClockPicker() {
 
     if (live) html += '<div class="list"><button class="list-row danger" data-act="signout" data-key="signout"><span class="label">Sign out</span><span class="value">On this device</span></button></div>';
     if (isAdminView() && S.sync && S.users === null) loadUsers();
+    return html;
+  }
+
+
+  function accountView() {
+    let html = subHead('Me', 'Account', 'me', 'account-back');
+    if (!S.account) { loadAccountStatus(); return html + loadingView(); }
+    const a = S.account, t = a.tuya || {};
+    html += '<div class="list">' +
+      '<div class="list-row"><span class="label">Email</span><span class="value">' + esc(a.email) + (a.emailVerified ? '' : ' · unverified') + '</span></div>' +
+      '<div class="list-row"><span class="label">Tuya project</span><span class="value">' + (a.tuya ? esc(t.region) + ' · ' + esc(t.clientId) : 'Not connected') + '</span></div></div>';
+    if (!a.emailVerified) {
+      html += '<div class="list"><button class="list-row" data-act="resend-verify" data-key="resend-verify"><span class="label">Resend verification email</span>' + icon('chevron', 16) + '</button></div>';
+    }
+    html += '<h2 class="section-title">Tuya connection</h2>' +
+      '<form class="user-form" data-act="account-setup">' + tuyaSetupFields(t) +
+      (S.gateError ? '<p class="error" role="alert">' + esc(S.gateError) + '</p>' : '') +
+      '<button class="btn" type="submit" data-key="setup-save"' + (S.accountBusy ? ' disabled' : '') + '>' + (S.accountBusy ? 'Testing with Tuya…' : 'Test & save') + '</button></form>' +
+      noteBelow('Changing these re-tests them with Tuya before saving. The Access Secret is stored encrypted and never shown.');
+    html += '<h2 class="section-title">Password</h2>' +
+      '<form class="user-form" data-act="account-password">' +
+      '<div class="field"><label for="ac-current">Current password</label><input id="ac-current" name="current" type="password" autocomplete="current-password" data-key="ac-current"></div>' +
+      '<div class="field"><label for="ac-new">New password (10+ characters)</label><input id="ac-new" name="password" type="password" autocomplete="new-password" data-key="ac-new"></div>' +
+      '<button class="btn soft-btn" type="submit" data-key="ac-pw-save">Change password</button></form>';
+    html += '<h2 class="section-title">Your data</h2><div class="list">' +
+      '<a class="list-row" href="/privacy.html" target="_blank" rel="noopener"><span class="label">Privacy policy</span>' + icon('chevron', 16) + '</a>' +
+      '<a class="list-row" href="/terms.html" target="_blank" rel="noopener"><span class="label">Terms</span>' + icon('chevron', 16) + '</a></div>' +
+      '<form class="user-form" data-act="account-delete">' +
+      '<div class="field"><label for="ac-del-pw">Delete household — enter your password</label><input id="ac-del-pw" name="password" type="password" autocomplete="current-password" data-key="ac-del-pw"></div>' +
+      '<button class="btn danger-btn" type="submit" data-key="ac-delete">' + (S.deleteArmed ? 'Tap again to delete everything' : 'Delete household') + '</button></form>' +
+      noteBelow('Deleting removes your account, encrypted Tuya secret, settings, people and activity from this server. Your Tuya devices and Tuya account are untouched.');
     return html;
   }
 
@@ -7123,19 +7164,150 @@ function kClockPicker() {
       '</div></div>';
   }
 
+
+  // ---------- Public households (2.94.00) ----------
+  const isTenant = () => !!(S.me && S.me.tenantId && S.me.tenantId !== 'owner');
+  async function loadAccountConfig() {
+    if (S.accountCfg || S.mode !== 'live') return;
+    try {
+      const res = await fetch('/api/router?r=account', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op: 'config' }) });
+      S.accountCfg = await res.json().catch(() => null);
+      if (S.accountCfg && S.accountCfg.turnstileSiteKey && !document.querySelector('script[data-turnstile]')) {
+        const sc = document.createElement('script');
+        sc.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js';
+        sc.async = true; sc.dataset.turnstile = '1';
+        document.head.appendChild(sc);
+      }
+      if (S.gate === 'login') render();
+    } catch (e) { /* sign-up button just stays hidden */ }
+  }
+  async function loadAccountStatus() {
+    try {
+      const r = await api('account');
+      if (r.account) S.account = r.account;
+      render();
+    } catch (e) { /* wizard still works without prefill */ }
+  }
+  // After sign-in/sign-up with a household account: slower polling by default
+  // (their Tuya trial quota + shared server), wizard until Tuya is connected.
+  function applyAccount(account) {
+    if (!account) return false;
+    S.account = account;
+    if (!store.get('pollMs')) { S.pollMs = 10000; store.set('pollMs', '10000'); }
+    if (account.needsSetup) { S.gate = 'account-setup'; S.gateError = ''; render(); return true; }
+    return false;
+  }
+  const TUYA_REGIONS = [['sg', 'Singapore'], ['us', 'Western America'], ['us-e', 'Eastern America'],
+    ['eu', 'Central Europe'], ['eu-w', 'Western Europe'], ['in', 'India'], ['cn', 'China']];
+  function tuyaSetupFields(tuya) {
+    const t = tuya || {};
+    return '<div class="field"><label for="su-client">Access ID / Client ID</label>' +
+      '<input id="su-client" name="clientId" autocomplete="off" required data-key="su-client" value="' + esc(t.clientId || '') + '"></div>' +
+      '<div class="field"><label for="su-secret">Access Secret</label>' +
+      '<input id="su-secret" name="secret" type="password" autocomplete="off" required data-key="su-secret" placeholder="' + (t.secretSet ? 'Saved — enter again to change' : '') + '"></div>' +
+      '<div class="field"><label for="su-uid">UID (linked app account)</label>' +
+      '<input id="su-uid" name="uid" autocomplete="off" required data-key="su-uid" value="' + esc(t.uid || '') + '"></div>' +
+      '<div class="field"><label for="su-region">Data center region</label><select id="su-region" name="region" data-key="su-region">' +
+      TUYA_REGIONS.map(([v, label]) => '<option value="' + v + '"' + (t.region === v ? ' selected' : '') + '>' + label + ' (' + v + ')</option>').join('') + '</select></div>' +
+      '<div class="field"><label for="su-irhub">IR blaster device ID (optional)</label>' +
+      '<input id="su-irhub" name="irHub" autocomplete="off" data-key="su-irhub" value="' + esc(t.irHub || '') + '"></div>';
+  }
+  function setupWizardView() {
+    const t = S.account && S.account.tuya;
+    return '<div class="gate gate-scroll"><form class="gate-box" data-act="account-setup" novalidate>' +
+      '<span class="gate-mark"><img src="/icons/logo.webp" alt="" width="64" height="64" draggable="false"></span>' +
+      '<h1 class="title">Connect your Tuya home</h1>' +
+      '<p>Home talks to your devices through your own free Tuya Cloud project, so only you control your home. ' +
+      'It takes about 10 minutes, once:</p>' +
+      '<ol class="setup-steps">' +
+      '<li>Sign up at <a href="https://iot.tuya.com" target="_blank" rel="noopener"><b>iot.tuya.com</b></a>, then <b>Cloud → Development → Create Cloud Project</b> (Industry: Smart Home, method: Smart Home). Pick the data center matching your Tuya/Smart Life app region (app: Me → Settings → Account and Security).</li>' +
+      '<li>Accept the suggested API services (IoT Core + Authorization), then note the <b>Access ID</b> and <b>Access Secret</b> on the project Overview.</li>' +
+      '<li>In the project: <b>Devices → Link App Account → Add App Account</b>, and scan the QR code with your Tuya/Smart Life app. Your <b>UID</b> is shown next to the linked account.</li>' +
+      '<li>Paste the three values below. We test them with Tuya first and only save them if they work. Your Access Secret is stored encrypted and never shown again.</li></ol>' +
+      tuyaSetupFields(t) +
+      (S.gateError ? '<p class="' + (S.accountBusy ? 'note' : 'error') + '" role="alert">' + esc(S.gateError) + '</p>' : '') +
+      '<button class="btn" type="submit" data-key="setup-save"' + (S.accountBusy ? ' disabled' : '') + '>' + (S.accountBusy ? 'Testing with Tuya…' : 'Test & save') + '</button>' +
+      '<p class="note">Tuya\'s free IoT Core trial needs extending every few months (Cloud → My Services → Extend Trial Period) or devices stop responding here. ' +
+      'Live updates default to Normal (10 s) to save your monthly API allowance; change it in Me → Settings.</p>' +
+      '<button class="btn ghost" type="button" data-act="signout" data-key="setup-signout">Sign out</button>' +
+      '</form></div>';
+  }
+  async function submitTuyaSetup(form) {
+    const f = form.elements;
+    const body = { op: 'setup', clientId: f.clientId.value.trim(), secret: f.secret.value.trim(),
+      uid: f.uid.value.trim(), region: f.region.value, irHub: f.irHub.value.trim() };
+    if (!body.clientId || !body.secret || !body.uid) { S.gateError = 'Fill in the Access ID, Access Secret and UID.'; render(); return; }
+    S.accountBusy = true; S.gateError = 'Testing with Tuya…'; render();
+    try {
+      const r = await api('account', { method: 'POST', body });
+      S.account = r.account; S.accountBusy = false; S.gateError = '';
+      S.gate = null; S.data = null;
+      toast(r.homes && r.homes.length ? 'Connected — ' + r.homes.map((h) => h.name).join(', ') : 'Connected. No homes found yet — check the linked account in Tuya.');
+      refresh();
+    } catch (e) {
+      S.accountBusy = false; S.gateError = e.message; render();
+    }
+  }
+
+  function authSwitch(mode) {
+    return '<div class="auth-switch" role="group" aria-label="Sign in or create account">' +
+      '<button type="button" data-act="auth-mode" data-mode="login" data-key="to-login" aria-pressed="' + (mode === 'login') + '">Sign in</button>' +
+      '<button type="button" data-act="auth-mode" data-mode="signup" data-key="to-signup" aria-pressed="' + (mode === 'signup') + '">Create account</button></div>';
+  }
   function gateView() {
     if (S.gate === 'pin' || S.gate === 'pin-new') return pinView();
+    if (S.gate === 'account-setup') return setupWizardView();
     const setup = S.gate === 'setup';
-    return '<div class="gate"><form class="gate-box" data-act="unlock" novalidate>' +
-      '<span class="gate-mark"><img src="/icons/logo.webp" alt="" width="64" height="64" draggable="false"></span>' +
-      '<h1 class="title">' + (setup ? 'Finish setting up your server' : 'Sign in to Home') + '</h1>' +
-      (setup
-        ? '<p>' + esc(S.gateError) + ' Add the environment variables listed in the README to your Vercel project, redeploy, then try again.</p>' +
-          '<button class="btn" type="button" data-act="retry" data-key="retry">Try again</button>'
-        : '<p>Enter your password. The owner uses APP_PASSWORD from Vercel; others use the password an admin gave them.</p>' +
-          '<div class="field"><label for="pw">Password</label><input id="pw" name="pw" type="password" autocomplete="current-password" required data-key="pw"></div>' +
-          (S.gateError ? '<p class="' + (S.gateError === 'Signing in…' ? 'note' : 'error') + '" role="alert">' + esc(S.gateError) + '</p>' : '') +
-          '<button class="btn" type="submit" data-key="unlock">Sign in</button>') +
+    if (setup) {
+      return '<div class="gate"><form class="gate-box" data-act="unlock" novalidate>' +
+        '<span class="gate-mark"><img src="/icons/logo.webp" alt="" width="64" height="64" draggable="false"></span>' +
+        '<h1 class="title">Finish setting up your server</h1>' +
+        '<p>' + esc(S.gateError) + ' Add the environment variables listed in the README to your Vercel project, redeploy, then try again.</p>' +
+        '<button class="btn" type="button" data-act="retry" data-key="retry">Try again</button>' +
+        '<button class="btn ghost" type="button" data-act="demo" data-key="demo">Preview with sample devices</button>' +
+        '</form></div>';
+    }
+    if (!S.accountCfg) loadAccountConfig();
+    const cfg = S.accountCfg || {};
+    const err = S.gateError ? '<p class="' + (/…$/.test(S.gateError) ? 'note' : 'error') + '" role="alert">' + esc(S.gateError) + '</p>' : '';
+    const mark = '<span class="gate-mark"><img src="/icons/logo.webp" alt="" width="64" height="64" draggable="false"></span>';
+    if (S.authMode === 'signup') {
+      return '<div class="gate gate-scroll"><form class="gate-box" data-act="signup" novalidate>' + mark +
+        '<h1 class="title">Create your household</h1>' +
+        '<p>Your own Home for your own Tuya devices. You connect your free Tuya Cloud project in the next step — nobody else can see or control your home.</p>' +
+        authSwitch('signup') +
+        '<div class="field"><label for="su-name">Your name</label><input id="su-name" name="name" autocomplete="name" data-key="su-name"></div>' +
+        '<div class="field"><label for="su-email">Email</label><input id="su-email" name="email" type="email" autocomplete="email" required data-key="su-email"></div>' +
+        '<div class="field"><label for="su-pw">Password (10+ characters)</label><input id="su-pw" name="pw" type="password" autocomplete="new-password" required data-key="su-pw"></div>' +
+        (cfg.turnstileSiteKey ? '<div class="cf-turnstile" data-sitekey="' + esc(cfg.turnstileSiteKey) + '"></div>' : '') +
+        err +
+        '<button class="btn" type="submit" data-key="signup-submit"' + (S.accountBusy ? ' disabled' : '') + '>Create household</button>' +
+        '<p class="note">By creating an account you agree to the <a href="/terms.html" target="_blank" rel="noopener">terms</a> and <a href="/privacy.html" target="_blank" rel="noopener">privacy policy</a>. This is a free hobby project with no ads.</p>' +
+        '</form></div>';
+    }
+    if (S.authMode === 'reset' || S.authMode === 'reset-token') {
+      const tokenMode = S.authMode === 'reset-token';
+      return '<div class="gate"><form class="gate-box" data-act="' + (tokenMode ? 'reset-token' : 'reset-request') + '" novalidate>' + mark +
+        '<h1 class="title">' + (tokenMode ? 'Choose a new password' : 'Reset your password') + '</h1>' +
+        (tokenMode
+          ? '<div class="field"><label for="rs-pw">New password (10+ characters)</label><input id="rs-pw" name="pw" type="password" autocomplete="new-password" required data-key="rs-pw"></div>'
+          : '<p>Enter your account email and we\'ll send a reset link.</p>' +
+            '<div class="field"><label for="rs-email">Email</label><input id="rs-email" name="email" type="email" autocomplete="email" required data-key="rs-email"></div>') +
+        err +
+        '<button class="btn" type="submit" data-key="reset-submit">' + (tokenMode ? 'Save new password' : 'Send reset link') + '</button>' +
+        '<button class="btn ghost" type="button" data-act="auth-mode" data-mode="login" data-key="to-login">Back to sign in</button>' +
+        '</form></div>';
+    }
+    return '<div class="gate"><form class="gate-box" data-act="unlock" novalidate>' + mark +
+      '<h1 class="title">Sign in to Home</h1>' +
+      '<p>Welcome back. Sign in with your email and password.</p>' +
+      (cfg.signup ? authSwitch('login') : '') +
+      '<div class="field"><label for="email">Email</label><input id="email" name="email" type="email" autocomplete="email" data-key="email"></div>' +
+      '<div class="field"><label for="pw">Password</label><input id="pw" name="pw" type="password" autocomplete="current-password" required data-key="pw"></div>' +
+      err +
+      '<button class="btn" type="submit" data-key="unlock">Sign in</button>' +
+      '<p class="note">Using a household password only? Leave email blank.</p>' +
+      (cfg.emailVerification ? '<button class="btn ghost" type="button" data-act="auth-mode" data-mode="reset" data-key="to-reset">Forgot password</button>' : '') +
       '<button class="btn ghost" type="button" data-act="demo" data-key="demo">Preview with sample devices</button>' +
       '</form></div>';
   }
@@ -7153,7 +7325,7 @@ function kClockPicker() {
 
   // Gentle page transitions: deeper screens slide in from the right, going back slides from the left,
   // switching tabs fades. Skipped after a swipe-back (it already animated) and for reduced motion.
-  const DEPTH = { devices: 1, scenes: 1, me: 1, device: 2, 'scene-edit': 2, 'auto-edit': 2, icons: 2, changelog: 3, activity: 2, backgrounds: 3, history: 2, people: 2, appearance: 2, settings: 2, about: 2, attention: 2, kiosk: 2 };
+  const DEPTH = { devices: 1, scenes: 1, me: 1, device: 2, 'scene-edit': 2, 'auto-edit': 2, icons: 2, changelog: 3, activity: 2, backgrounds: 3, history: 2, people: 2, appearance: 2, settings: 2, about: 2, attention: 2, kiosk: 2, account: 2 };
   let skipAnim = false;
   function animateRoute(from, to, isWide) {
     if (skipAnim) { skipAnim = false; return; }
@@ -7308,6 +7480,8 @@ function kClockPicker() {
       mainHtml = floorsView();
     } else if (r.view === 'ewelink') {
       mainHtml = ewelinkView();
+    } else if (r.view === 'account') {
+      mainHtml = accountView();
     } else if (r.view === 'about') {
       mainHtml = aboutView();
     } else if (r.view === 'attention') {
@@ -7903,6 +8077,25 @@ function kClockPicker() {
         if (S.key) { S.gate = null; refresh(); } else { S.gate = 'login'; render(); }
         break;
       case 'retry': S.gate = null; refresh(); break;
+      case 'auth-mode':
+        S.authMode = el.dataset.mode || 'login'; S.gateError = ''; render();
+        // Turnstile only auto-renders widgets present at script load; render
+        // explicitly when the sign-up form appears after that.
+        if (S.authMode === 'signup' && S.accountCfg && S.accountCfg.turnstileSiteKey) {
+          const tryRender = (n) => {
+            const box = document.querySelector('.cf-turnstile');
+            if (box && window.turnstile && !box.children.length) {
+              try { window.turnstile.render(box, { sitekey: S.accountCfg.turnstileSiteKey }); } catch (e) { /* already rendered */ }
+            } else if (n > 0) setTimeout(() => tryRender(n - 1), 400);
+          };
+          tryRender(10);
+        }
+        break;
+      case 'resend-verify':
+        api('account', { method: 'POST', body: { op: 'resend-verify' } })
+          .then(() => toast('Verification email sent'))
+          .catch((e) => toast(e.message));
+        break;
     }
   });
 
@@ -8031,25 +8224,90 @@ function kClockPicker() {
     }
     if (form.dataset.act === 'user-add') { e.preventDefault(); addUser(); return; }
     if (form.dataset.act === 'pw-save') { e.preventDefault(); changePassword(); return; }
+    if (form.dataset.act === 'account-setup') { e.preventDefault(); submitTuyaSetup(form); return; }
+    if (form.dataset.act === 'account-password') {
+      e.preventDefault();
+      try {
+        await api('account', { method: 'POST', body: { op: 'password', current: form.elements.current.value, password: form.elements.password.value } });
+        toast('Password changed. Other devices were signed out.');
+      } catch (err) { toast(err.message); }
+      render(); return;
+    }
+    if (form.dataset.act === 'account-delete') {
+      e.preventDefault();
+      if (!S.deleteArmed) { S.deleteArmed = true; render(); setTimeout(() => { S.deleteArmed = false; render(); }, 5000); return; }
+      S.deleteArmed = false;
+      try {
+        await api('account', { method: 'POST', body: { op: 'delete', password: form.elements.password.value } });
+        toast('Household deleted');
+        signOut();
+      } catch (err) { toast(err.message); render(); }
+      return;
+    }
+    if (form.dataset.act === 'signup' || form.dataset.act === 'reset-request' || form.dataset.act === 'reset-token') {
+      e.preventDefault();
+      const f = form.elements;
+      S.accountBusy = true; S.gateError = form.dataset.act === 'signup' ? 'Creating your household…' : 'Working…'; render();
+      try {
+        if (form.dataset.act === 'signup') {
+          const turnstile = f['cf-turnstile-response'] ? f['cf-turnstile-response'].value : undefined;
+          const res = await fetch('/api/router?r=account', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ op: 'signup', name: f.name.value.trim(), email: f.email.value.trim(), password: f.pw.value, turnstileToken: turnstile }) });
+          const j = await res.json().catch(() => ({}));
+          if (!res.ok || !j.token) throw new Error(j.error || 'Sign-up failed.');
+          S.key = j.token; store.set('appKey', j.token);
+          S.me = j.user || null; S.sync = true;
+          S.mode = 'live'; store.set('mode', 'live');
+          S.accountBusy = false; S.gateError = '';
+          if (j.verifyEmailSent) toast('Check your email to verify your account.');
+          if (!applyAccount(j.account)) { S.gate = null; S.data = null; await refresh(); }
+        } else if (form.dataset.act === 'reset-request') {
+          const res = await fetch('/api/router?r=account', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ op: 'reset-request', email: f.email.value.trim() }) });
+          const j = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(j.error || 'Could not send the reset email.');
+          S.accountBusy = false; S.authMode = 'login';
+          S.gateError = 'If that email has an account, a reset link is on its way.';
+          render();
+        } else {
+          const res = await fetch('/api/router?r=account', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ op: 'reset', token: S.resetToken, password: f.pw.value }) });
+          const j = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(j.error || 'That reset link is no longer valid.');
+          S.accountBusy = false; S.resetToken = ''; S.authMode = 'login';
+          S.gateError = 'Password saved. Sign in with your email and new password.';
+          render();
+        }
+      } catch (err) {
+        S.accountBusy = false;
+        S.gateError = err.message || 'Could not reach your server.';
+        render();
+      }
+      return;
+    }
     if (form.dataset.act !== 'unlock') return;
     e.preventDefault();
     const pw = form.elements.pw ? form.elements.pw.value : '';
+    const email = form.elements.email ? form.elements.email.value.trim() : '';
     if (!pw) { S.gateError = 'Enter your password.'; render(); return; }
     S.gateError = 'Signing in…'; render();
-    let token = pw;
+    let token = pw, account = null;
     try {
-      const res = await fetch('/api/router?r=login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: pw }) });
+      const res = await fetch('/api/router?r=login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(email ? { email, password: pw } : { password: pw }) });
       const j = await res.json().catch(() => ({}));
-      if (res.ok && j.token) { token = j.token; S.me = j.user || null; S.sync = !!j.sync; }
+      if (res.ok && j.token) { token = j.token; S.me = j.user || null; S.sync = !!j.sync; account = j.account || null; }
       else if (res.status === 401 || res.status === 429) { S.gateError = j.error || 'That password isn\'t right.'; render(); return; }
-      else if (res.status === 503 && j.code === 'not_configured') { S.gate = 'setup'; S.gateError = j.error; render(); return; }
+      else if (res.status === 503 && j.code === 'not_configured' && !email) { S.gate = 'setup'; S.gateError = j.error; render(); return; }
+      else if (email) { S.gateError = j.error || 'Sign-in failed.'; render(); return; }
       // Any other answer (e.g. an older server without /api/login): fall back to the password itself.
     } catch (err) {
       S.gateError = navigator.onLine ? 'Could not reach your server.' : 'You are offline.'; render(); return;
     }
     S.key = token; store.set('appKey', token);
     S.mode = 'live'; store.set('mode', 'live');
-    S.gateError = ''; S.gate = null; S.data = null;
+    S.gateError = ''; S.data = null;
+    if (applyAccount(account)) return;
+    S.gate = null;
     await refresh();
   });
 
@@ -8100,7 +8358,7 @@ function kClockPicker() {
   async function signOut() {
     if (S.mode === 'live') { try { await api('logout', { method: 'POST' }); } catch (e) { /* signing out locally anyway */ } }
     wipeVault(); store.del('appKey'); store.del('snap');
-    S.key = ''; S.me = null; S.users = null; S.data = null; S.specs = {};
+    S.key = ''; S.me = null; S.users = null; S.data = null; S.specs = {}; S.account = null; S.authMode = 'login';
     S.gate = 'login'; S.gateError = '';
     render();
   }
@@ -8893,6 +9151,26 @@ function kClockPicker() {
       S.ewelink = null;
       if (!S.gate) refresh({ silent: true });
     } catch (e) { toast('Couldn\'t link eWeLink: ' + e.message); }
+  })();
+  // Email links: /#verify/<token> and /#reset/<token> (2.94.00).
+  (async function handleAccountLink() {
+    const m = location.hash.match(/^#(verify|reset)\/(.+)$/);
+    if (!m || S.mode !== 'live') return;
+    history.replaceState(null, '', location.pathname);
+    if (m[1] === 'reset') {
+      S.resetToken = decodeURIComponent(m[2]);
+      S.authMode = 'reset-token'; S.gate = 'login'; S.gateError = '';
+      render();
+      return;
+    }
+    try {
+      const res = await fetch('/api/router?r=account', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ op: 'verify', token: decodeURIComponent(m[2]) }) });
+      const j = await res.json().catch(() => ({}));
+      if (S.account) S.account.emailVerified = true;
+      toast(res.ok ? 'Email verified. Welcome to Home.' : (j.error || 'That verification link is no longer valid.'));
+      if (S.gate === 'login') { S.gateError = res.ok ? 'Email verified. Sign in to continue.' : (j.error || ''); render(); }
+    } catch (e) { toast('Could not verify your email. Try the link again.'); }
   })();
   render();
   if (!S.gate) refresh();

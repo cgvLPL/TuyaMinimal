@@ -1,6 +1,7 @@
 // Minimal Tuya Cloud (OpenAPI) client for Vercel serverless functions.
 // No dependencies: uses Node 18+ built-in fetch and crypto.
 const crypto = require('crypto');
+const ctx = require('./context');
 
 const HOSTS = {
   us: 'https://openapi.tuyaus.com',          // Western America
@@ -20,7 +21,10 @@ class TuyaError extends Error {
   }
 }
 
-function config() {
+// Owner household: env credentials, as always. Public households: the
+// credentials they saved in the setup wizard, carried in the request context
+// (secret already decrypted by auth/tenants; never sent to the browser).
+function envConfig() {
   const clientId = process.env.TUYA_CLIENT_ID;
   const secret = process.env.TUYA_CLIENT_SECRET;
   const uid = process.env.TUYA_UID;
@@ -32,7 +36,24 @@ function config() {
   if (!host) {
     throw new TuyaError('TUYA_REGION must be one of: ' + Object.keys(HOSTS).join(', '), 'not_configured', 503);
   }
-  return { clientId, secret, uid, host };
+  return { clientId, secret, uid, region, host, irHub: process.env.TUYA_IR_HUB || '' };
+}
+function config() {
+  const c = ctx.current();
+  if (c.tenantId && c.tenantId !== ctx.OWNER_TENANT) {
+    if (!c.tuyaCfg) {
+      throw new TuyaError('Connect your Tuya project first (Account setup).', 'needs_setup', 409);
+    }
+    return c.tuyaCfg;
+  }
+  return envConfig();
+}
+// Build a config from wizard input (validates region; caller validates live).
+function configFrom({ clientId, secret, uid, region, irHub }) {
+  const r = String(region || '').toLowerCase();
+  const host = HOSTS[r];
+  if (!host) throw new TuyaError('Pick your Tuya data center region.', 'bad_request', 400);
+  return { clientId, secret, uid, region: r, host, irHub: irHub || '' };
 }
 
 function sha256(text) {
@@ -48,8 +69,10 @@ function signRequest(cfg, { method, path, body, accessToken, t, nonce }) {
   return crypto.createHmac('sha256', cfg.secret).update(payload, 'utf8').digest('hex').toUpperCase();
 }
 
-// Token cache lives as long as the warm serverless instance.
-let tokenCache = null;
+// Token cache lives as long as the warm serverless instance, keyed per
+// household + Access ID so tenants never share a token.
+const tokenCaches = new Map();
+const tokenKey = (cfg) => ctx.tenantId() + '|' + cfg.clientId;
 const TIMEOUT_MS = 8000;   // per request to Tuya
 
 async function rawRequest(cfg, method, path, bodyObj, accessToken) {
@@ -86,33 +109,41 @@ async function rawRequest(cfg, method, path, bodyObj, accessToken) {
   return json;
 }
 
-let tokenInFlight = null;
+const tokenInFlight = new Map();
 async function getToken(cfg, force) {
-  if (!force && tokenCache && tokenCache.expiresAt > Date.now()) return tokenCache.token;
-  if (!tokenInFlight) tokenInFlight = fetchToken(cfg).finally(() => { tokenInFlight = null; });
-  return tokenInFlight;
+  const key = tokenKey(cfg);
+  const hit = tokenCaches.get(key);
+  if (!force && hit && hit.expiresAt > Date.now()) return hit.token;
+  if (!tokenInFlight.has(key)) {
+    tokenInFlight.set(key, fetchToken(cfg).finally(() => { tokenInFlight.delete(key); }));
+  }
+  return tokenInFlight.get(key);
 }
 
 async function fetchToken(cfg) {
   const json = await rawRequest(cfg, 'GET', '/v1.0/token?grant_type=1');
   if (!json.success) throw new TuyaError('Tuya rejected the API credentials: ' + json.msg, json.code, 502);
   const r = json.result;
-  tokenCache = {
+  tokenCaches.set(tokenKey(cfg), {
     token: r.access_token,
     expiresAt: Date.now() + Math.max(60, (r.expire_time || 3600) - 120) * 1000
-  };
-  return tokenCache.token;
+  });
+  return r.access_token;
 }
 
 // Authenticated call. Retries once if the cached token has gone stale.
 async function call(method, path, bodyObj) {
-  const cfg = config();
+  return callWith(config(), method, path, bodyObj);
+}
+// Same as call(), with an explicit config — the setup wizard tests a
+// household's credentials before they are saved.
+async function callWith(cfg, method, path, bodyObj) {
   for (let attempt = 0; attempt < 2; attempt++) {
     const token = await getToken(cfg, attempt > 0);
     const json = await rawRequest(cfg, method, path, bodyObj, token);
     if (json.success) return json.result;
     const tokenProblem = json.code === 1010 || json.code === 1011 || json.code === 1012;
-    if (tokenProblem && attempt === 0) { tokenCache = null; continue; }
+    if (tokenProblem && attempt === 0) { tokenCaches.delete(tokenKey(cfg)); continue; }
     const status = json.code === 1106 ? 403 : 502;
     throw new TuyaError(json.msg || 'Tuya Cloud returned an error.', json.code, status);
   }
@@ -124,4 +155,4 @@ function warm() {
   try { getToken(config()).catch(() => {}); } catch (e) { /* not configured */ }
 }
 
-module.exports = { call, config, signRequest, TuyaError, HOSTS, warm };
+module.exports = { call, callWith, config, configFrom, envConfig, signRequest, TuyaError, HOSTS, warm };

@@ -25,7 +25,13 @@ const IR_HUBS = ['wnykq', 'hwktwkq'];  // universal IR remote / IR hub categorie
 // Categories that are certainly not IR blasters (so we don't probe them).
 const NOT_HUBS = ['dj', 'dd', 'fwd', 'xdd', 'dc', 'tgq', 'gyd', 'kg', 'cz', 'pc', 'tdq', 'kt', 'wk', 'qn',
   'cl', 'clkg', 'fs', 'mcs', 'pir', 'ywbj', 'rqbj', 'sj', 'sp', 'ms', 'mal', 'sgbj', 'cs', 'jsq', 'xxj'];
-const envHubs = () => String(process.env.TUYA_IR_HUB || '').split(',').map((x) => x.trim()).filter(Boolean);
+const ctx = require('../_lib/context');
+// Owner: TUYA_IR_HUB env. Public household: the IR hub from their setup.
+const envHubs = () => {
+  let raw = process.env.TUYA_IR_HUB || '';
+  if (!ctx.isOwnerTenant()) { try { raw = config().irHub || ''; } catch (e) { raw = ''; } }
+  return String(raw).split(',').map((x) => x.trim()).filter(Boolean);
+};
 
 // Reads AC settings reported on an infrared_ac device itself, if any.
 function acStateFromStatus(statusList) {
@@ -353,7 +359,7 @@ module.exports = handler(['GET'], async (req) => {
   // eWeLink account's devices into the Tuya home they're assigned to. A failure here
   // must never break the Tuya devices, so it only adds a warning.
   let ewDevices = [];
-  if (home && settings && settings.ewelinkHomes && Array.isArray(settings.ewelinkHomes[home.id]) && settings.ewelinkHomes[home.id].length) {
+  if (ctx.isOwnerTenant() && home && settings && settings.ewelinkHomes && Array.isArray(settings.ewelinkHomes[home.id]) && settings.ewelinkHomes[home.id].length) {
     try {
       const assigned = new Set(settings.ewelinkHomes[home.id]);
       const things = await ew.getAllThings();

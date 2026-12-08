@@ -2,6 +2,10 @@
 
 Newest first. The same list is in the app under **Me → About → Version**.
 
+## 2.94.00
+
+- Multi-household public sign-up: anyone can create a household with email + password and connect their own Tuya Cloud project in a setup wizard (credentials tested live, Access Secret stored AES-256-GCM-encrypted, never shown again). Every household is isolated server-side — own Tuya credentials, settings, People, activity, caches and automation state; the original owner household keeps env credentials, APP_PASSWORD sign-in and its existing data untouched. eWeLink stays owner-household-only in this version. New households default to Normal (10 s) live updates. Email verification/password reset (Resend) and Turnstile bot check switch on when their env vars are set. Privacy policy and terms pages added. Requires DATABASE_URL + TENANT_SECRET_KEY for sign-up; without them the app behaves exactly as 2.93.44.
+
 ## 2.93.44
 
 - Brand minimums (2.93.43) now also apply to temperatures stored before they existed. Client: `sendIrAc` clamps every IR send; opening a scene/automation in the editor raises a stored IR `T` below the brand floor (re-saving persists it, including into Tuya's copy of Tuya scenes); `editorActions` clamps again at save. Server: `/api/ir` raises `temp` to the brand floor on the hub route (brand from the shared persisted remotes cache, new `api/_lib/acbrand.js`); app automations clamp `T` at execution in auto-run (brands resolved lazily, failures leave actions as stored). Tuya-cloud automations/scenes still run Tuya's stored values until edited and re-saved in this app — nothing can intercept those. Non-simple IR actions kept "raw" in the editor are untouched, as before.

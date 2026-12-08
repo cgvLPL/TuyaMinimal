@@ -9,14 +9,20 @@ const { TuyaError } = require('../_lib/tuya');
 const auth = require('../_lib/auth');
 const store = require('../_lib/store');
 const activity = require('../_lib/activity');
+const ctx = require('../_lib/context');
 
 const bad = (m) => new TuyaError(m, 'bad_request', 400);
 const ROLES = ['admin', 'member'];
 
 function checkPassword(pw, users, exceptId) {
   if (typeof pw !== 'string' || pw.length < 8 || pw.length > 128) throw bad('Passwords need at least 8 characters.');
-  // Sign-in is by password only, so every password must be unique.
-  if (auth.safeEqual(pw, process.env.APP_PASSWORD) || users.some((u) => u.id !== exceptId && auth.verifyPassword(pw, u.hash))) {
+  // Sign-in is by password within a household, so every password there must
+  // be unique — including the household owner's.
+  const tenant = ctx.current().tenant;
+  const ownerTaken = ctx.isOwnerTenant()
+    ? (process.env.APP_PASSWORD && auth.safeEqual(pw, process.env.APP_PASSWORD))
+    : (tenant && auth.verifyPassword(pw, tenant.hash));
+  if (ownerTaken || users.some((u) => u.id !== exceptId && auth.verifyPassword(pw, u.hash))) {
     throw bad('Choose a different password; that one is already in use.');
   }
 }
@@ -33,7 +39,7 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
   }
 
   if (body.op === 'password') {
-    if (req.user.owner) throw bad('The owner password is APP_PASSWORD; change it in Vercel.');
+    if (req.user.owner) throw bad(ctx.isOwnerTenant() ? 'The owner password is APP_PASSWORD; change it in Vercel.' : 'Change your account password in Me > Account.');
     const me = users.find((u) => u.id === req.user.id);
     if (!me || !auth.verifyPassword(String(body.current || ''), me.hash)) throw bad('Your current password isn\'t right.');
     checkPassword(body.password, users, me.id);

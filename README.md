@@ -133,7 +133,8 @@ api/_routes/       the endpoints (folders starting with _ aren't deployed as sep
   automation-edit.js  read, create, update or delete an automation (admins)
   rename.js        rename one outlet of a multi-outlet device
   ir.js            buttons and commands for IR remotes
-  login.js         sign in with a password, returns a session
+  login.js         sign in (owner password, or household email + password), returns a session
+  account.js       public household sign-up, Tuya setup wizard, account deletion
   logout.js        end this device's session
   users.js         manage people (admins), change your own password
   settings.js      shared settings such as custom icons
@@ -225,6 +226,54 @@ People:
 - Signing in gives each device a session, so passwords aren't sent with every request.
   Removing a person signs them out everywhere within seconds. **Me → Sign out** ends a session.
 - After 10 wrong passwords from one network, sign-in pauses for 15 minutes.
+
+## Many households: public sign-up (2.94.00)
+
+One deployment can host many independent households. Anyone can create an
+account with email + password, then connect **their own** Tuya Cloud project
+in the setup wizard (the same steps 1–2 above, guided in-app). Their Access
+Secret is tested live, stored AES-256-GCM-encrypted, and never shown again.
+Each household is isolated server-side: own Tuya credentials, settings,
+People, activity, caches and automation state (`t:<householdId>:` keys). The
+original owner household is unchanged — env credentials, `APP_PASSWORD`
+sign-in (leave email blank), existing People and data, no migration. eWeLink
+remains owner-household-only in this version; public households are Tuya-only.
+Household members sign in with the household email + their own People password.
+New households default to Normal (10 s) live updates to save quota.
+
+Sign-up is off until both are set (without them the app is single-household
+exactly as before):
+
+| Name | Value |
+|---|---|
+| `DATABASE_URL` | Neon Postgres (Vercel Storage tab) — accounts live here |
+| `TENANT_SECRET_KEY` | 32 random bytes, base64 or hex. Generate: `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`. Losing/rotating it makes stored household secrets unreadable (they re-enter them in Me → Account) |
+
+Recommended before opening the doors:
+
+| Name | Value |
+|---|---|
+| `RESEND_API_KEY` + `EMAIL_FROM` | Turns on email verification and password reset (Resend; verify a sender domain with SPF/DKIM). Without them, sign-up works unverified and reset-by-email reports not-configured |
+| `TURNSTILE_SITE_KEY` + `TURNSTILE_SECRET_KEY` | Cloudflare Turnstile bot check on sign-up. Without them, sign-up relies on per-IP rate limits only |
+
+Beta deployment: deploy this version to a **separate** Vercel project first
+(same repo, its own Neon database, fresh `TENANT_SECRET_KEY`), create a test
+household with a second Tuya account, and only then point the main deployment
+at it. The owner household needs no changes on cut-over: existing keys are
+unprefixed and stay the owner's.
+
+Cost ceilings to watch: status polling is ~900 function calls per user-hour
+at Fast (4 s), ~360 at Normal (10 s). Vercel Hobby includes 1M function
+invocations/month and is non-commercial only — past the cap, functions pause
+instead of billing; growth means Vercel Pro. Neon Free is 100 CU-hours,
+1 GB storage and 5 GB egress per project. Each household burns its own Tuya
+trial quota (~26k API calls/month, renew periodically), not yours. The
+automation runner (`AUTO_RUN_SECRET` cron) now loops every household that
+finished setup, each isolated; households without app automations return
+idle immediately.
+
+Privacy/terms pages ship at `/privacy.html` and `/terms.html` and are linked
+from sign-up. Households can delete everything from Me → Account.
 
 ## Speed: put the server next to Tuya
 
