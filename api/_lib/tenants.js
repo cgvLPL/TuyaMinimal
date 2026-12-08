@@ -81,12 +81,32 @@ function publicTuya(tenant) {
   const t = tenant.tuya;
   return { clientId: t.clientId, uid: t.uid, region: t.region, irHub: t.irHub || '', secretSet: true };
 }
+// eWeLink account login for a public household (unofficial route, like the
+// owner's env-based login): email + country code in the clear, password
+// encrypted with the same master key as the Tuya secret, never returned.
+function ewelinkConfigOf(tenant) {
+  if (!tenant || !tenant.ewelink || !tenant.ewelink.email) return null;
+  return { email: tenant.ewelink.email, countryCode: tenant.ewelink.countryCode || '+86',
+    password: secrets.decrypt(tenant.ewelink.passwordBox) };
+}
+function publicEwelink(tenant) {
+  if (!tenant || !tenant.ewelink || !tenant.ewelink.email) return null;
+  return { email: tenant.ewelink.email, countryCode: tenant.ewelink.countryCode || '+86' };
+}
+async function setEwelink(tenant, email, password, countryCode) {
+  tenant.ewelink = { email, countryCode: countryCode || '+86', passwordBox: secrets.encrypt(password) };
+  await saveTenant(tenant);
+}
+async function clearEwelink(tenant) {
+  delete tenant.ewelink;
+  await saveTenant(tenant);
+}
 function publicAccount(tenant) {
   if (!tenant) return null;
   return {
     id: tenant.id, email: tenant.email, name: tenant.name || '',
     created: tenant.created, emailVerified: !!tenant.emailVerified,
-    tuya: publicTuya(tenant), needsSetup: !tenant.tuya
+    tuya: publicTuya(tenant), ewelink: publicEwelink(tenant), needsSetup: !tenant.tuya
   };
 }
 
@@ -176,6 +196,7 @@ async function verifyTurnstile(req, token) {
 module.exports = {
   normalizeEmail, checkAccountPassword, signupConfigured, requireSignup,
   getTenant, tenantByEmail, saveTenant, listTenantIds, createTenant,
-  tuyaConfigOf, publicAccount, deleteTenant, rateLimit,
+  tuyaConfigOf, ewelinkConfigOf, publicEwelink, setEwelink, clearEwelink,
+  publicAccount, deleteTenant, rateLimit,
   emailConfigured, issueToken, redeemToken, verifyTurnstile
 };

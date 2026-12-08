@@ -62,6 +62,20 @@ require('../api/_lib/store')._setBackendForTests(backend);
 const tuyaCalls = [];
 global.fetch = async (url, opts) => {
   const u = new URL(url);
+  if (u.host.includes('coolkit')) {
+    // eWeLink stub: login keyed by email, one family, one thing per account.
+    let data = {};
+    if (u.pathname === '/v2/user/login') {
+      const creds = JSON.parse(opts.body);
+      if (creds.password === 'wrong') return { ok: true, status: 200, json: async () => ({ error: 10014, msg: 'account or password error' }) };
+      data = { at: 'at-' + creds.email, rt: 'rt', region: 'as', user: { apikey: 'key-' + creds.email } };
+    } else if (u.pathname === '/v2/family') data = { familyList: [{ id: 'fam1', name: 'EW Home', roomList: [] }] };
+    else if (u.pathname === '/v2/device/thing') {
+      const who = (opts.headers.Authorization || '').replace('Bearer at-', '');
+      data = { total: 1, thingList: [{ itemType: 1, itemData: { deviceid: 'dev-' + who, apikey: 'k', name: 'Plug ' + who, online: true, params: { switch: 'on' }, family: {} } }] };
+    }
+    return { ok: true, status: 200, json: async () => ({ error: 0, data }) };
+  }
   const clientId = opts.headers.client_id;
   tuyaCalls.push({ host: u.host, path: u.pathname, clientId });
   let result;
@@ -205,6 +219,24 @@ async function call(route, method, body, key, query) {
   await call('status', 'GET', null, B, { ids: '' });
   const clients = tuyaCalls.filter((c) => c.path.includes('/devices')).map((c) => c.clientId);
   ok(clients.includes('clientA123456') && clients.includes('clientB123456'), 'status polls signed per household');
+
+  console.log('eWeLink per-household link (unofficial)');
+  r = await call('ewelink', 'GET', null, A);
+  ok(r.status === 200 && r.body.tenant && !r.body.linked, 'A eWeLink unlinked, link form available');
+  r = await call('ewelink', 'POST', { action: 'link', email: 'ew-a@example.com', password: 'wrong', countryCode: '+62' }, A);
+  ok(r.status === 401, 'wrong eWeLink password rejected, nothing saved');
+  ok(!kv.get('tenant:' + idA).value.ewelink, 'failed link stored no credentials');
+  r = await call('ewelink', 'POST', { action: 'link', email: 'ew-a@example.com', password: 'ew-pass-A', countryCode: '+62' }, A);
+  ok(r.status === 200 && r.body.linked, 'A links eWeLink');
+  ok(!JSON.stringify(kv.get('tenant:' + idA).value).includes('ew-pass-A'), 'eWeLink password encrypted at rest');
+  r = await call('ewelink', 'POST', { action: 'devices' }, A);
+  ok(r.body.devices.length === 1 && r.body.devices[0].id === 'ew-dev-ew-a@example.com', 'A sees A eWeLink device');
+  r = await call('ewelink', 'GET', null, B);
+  ok(!r.body.linked, 'B still unlinked (no leak from A)');
+  r = await call('ewelink', 'GET', null, O);
+  ok(!r.body.linked && !r.body.tenant, 'owner unaffected by tenant link');
+  r = await call('ewelink', 'POST', { action: 'unlink' }, A);
+  ok(r.status === 200 && !kv.get('tenant:' + idA).value.ewelink, 'A unlink wipes stored login');
 
   console.log('delete account wipes the household');
   r = await call('account', 'POST', { op: 'delete', password: 'wrong-password' }, B);

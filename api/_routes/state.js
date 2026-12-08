@@ -359,7 +359,7 @@ module.exports = handler(['GET'], async (req) => {
   // eWeLink account's devices into the Tuya home they're assigned to. A failure here
   // must never break the Tuya devices, so it only adds a warning.
   let ewDevices = [];
-  if (ctx.isOwnerTenant() && home && settings && settings.ewelinkHomes && Array.isArray(settings.ewelinkHomes[home.id]) && settings.ewelinkHomes[home.id].length) {
+  if (home && settings && settings.ewelinkHomes && Array.isArray(settings.ewelinkHomes[home.id]) && settings.ewelinkHomes[home.id].length) {
     try {
       const assigned = new Set(settings.ewelinkHomes[home.id]);
       const things = await ew.getAllThings();

@@ -6,6 +6,7 @@ const store = require('./store');
 const { cached } = require('./cache');
 const { TuyaError } = require('./tuya');
 const ctx = require('./context');
+const secrets = require('./secrets');
 
 const HOSTS = {
   as: 'https://as-apia.coolkit.cc',   // Asia (Ray's account)
@@ -41,10 +42,17 @@ const APP_PAIRS = [
   { appid: 'oeVkj2lYFGnJu5XUtWisfW4utiN4u9Mq', secret: '6Nz4n0xA8s8qdxQf2GqurZj2Fs55FUvM' }
 ];
 
+// A public household's own eWeLink login, from its tenant record (password
+// encrypted at rest). Null until they link one in Me > eWeLink. The owner
+// household keeps the env-based login and never touches this.
+function tenantLogin() {
+  const t = ctx.current().tenant;
+  if (!t || !t.ewelink || !t.ewelink.email) return null;
+  return { email: t.ewelink.email, countryCode: t.ewelink.countryCode || '+86',
+    password: secrets.decrypt(t.ewelink.passwordBox) };
+}
 function mode() {
-  // v1 multi-household: eWeLink belongs to the owner household only. Public
-  // households must never see or control the owner's eWeLink devices.
-  if (!ctx.isOwnerTenant()) return null;
+  if (!ctx.isOwnerTenant()) return tenantLogin() ? 'unofficial' : null;
   if (process.env.EWELINK_EMAIL && process.env.EWELINK_PASSWORD) return 'unofficial';
   if (process.env.EWELINK_APPID && process.env.EWELINK_APPSECRET) return 'official';
   return null;
@@ -61,7 +69,10 @@ function config() {
     // (e.g. Smatrul) that a developer APPID may not. EWELINK_APPID/SECRET belong
     // to official mode below and must not leak into the account login.
     const pairs = APP_PAIRS;
-    return { mode: m, appid: pairs[0].appid, secret: pairs[0].secret, pairs, email: process.env.EWELINK_EMAIL, password: process.env.EWELINK_PASSWORD };
+    const login = ctx.isOwnerTenant()
+      ? { email: process.env.EWELINK_EMAIL, password: process.env.EWELINK_PASSWORD, countryCode: '+86' }
+      : tenantLogin();
+    return { mode: m, appid: pairs[0].appid, secret: pairs[0].secret, pairs, ...login };
   }
   if (m === 'official') return { mode: m, appid: process.env.EWELINK_APPID, secret: process.env.EWELINK_APPSECRET };
   throw new TuyaError('eWeLink is not set up on the server yet.', 'not_configured', 503);
@@ -123,8 +134,9 @@ async function isLinked() {
 // Stores the token like the OAuth flow does, tagged with the app that issued it.
 async function loginWithPassword(cfg) {
   cfg = cfg || config();
+  if (!cfg.pairs) cfg = { ...cfg, mode: 'unofficial', pairs: APP_PAIRS, appid: APP_PAIRS[0].appid, secret: APP_PAIRS[0].secret };
   if (cfg.mode !== 'unofficial') throw new TuyaError('Account login is not set up on the server.', 'not_configured', 503);
-  const payload = { email: cfg.email, password: cfg.password, countryCode: '+86' };
+  const payload = { email: cfg.email, password: cfg.password, countryCode: cfg.countryCode || '+86' };
   const body = JSON.stringify(payload);
   let region = 'as';
   let lastErr = null;
@@ -156,7 +168,7 @@ async function loginWithPassword(cfg) {
       }
       if (json.error === 10004 && json.data && json.data.region && HOSTS[json.data.region]) { region = json.data.region; continue; }
       if (json.error === 407) { lastErr = new TuyaError('eWeLink refused the app sign-in. It may have changed; the official link still works.', 407, 403); break; }
-      if (json.error === 10014) throw new TuyaError('The eWeLink account or password on the server is wrong.', 10014, 401);
+      if (json.error === 10014) throw new TuyaError('The eWeLink account or password is wrong.', 10014, 401);
       lastErr = new TuyaError(json.msg || 'eWeLink sign-in failed.', json.error || 'bad_response', 502);
       break;
     }
@@ -553,7 +565,7 @@ async function runActions(actions) {
 }
 
 module.exports = {
-  isConfigured, isLinked, config, mode, loginWithPassword, authUrl, exchangeCode, revoke,
+  isConfigured, isLinked, config, mode, loginWithPassword, authUrl, exchangeCode, revoke, clearToken, tenantLogin,
   getFamilies, getThings, getStatus, setStatus, getAllThings,
   mapThing, commandParams, switchState, switchStatus, channelCap, signAuth, signGet, signPost, nonce,
   runActions,

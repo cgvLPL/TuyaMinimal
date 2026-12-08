@@ -6807,7 +6807,7 @@ function kClockPicker() {
     try {
       const st = await api('ewelink');
       const devs = st.linked ? await api('ewelink', { method: 'POST', body: { action: 'devices' } }) : { devices: [] };
-      S.ewelink = { linked: !!st.linked, appConfigured: !!st.appConfigured, mode: st.mode || null, devices: devs.devices || [] };
+      S.ewelink = { linked: !!st.linked, appConfigured: !!st.appConfigured, mode: st.mode || null, email: st.email || null, tenant: !!st.tenant, devices: devs.devices || [] };
     } catch (e) {
       S.ewelink = { linked: false, appConfigured: false, devices: [], error: e.message };
       toast('Couldn\'t load eWeLink: ' + e.message);
@@ -6859,12 +6859,22 @@ function kClockPicker() {
       html += noteBelow('Linking needs eWeLink set up on the server first - either the app ID from the developer certification, or the account email and password.');
       return html;
     }
+    if (!ew.linked && ew.tenant) {
+      html += '<form class="user-form" data-act="ewelink-link-form">' +
+        '<div class="field"><label for="ew-email">eWeLink email</label><input id="ew-email" name="email" type="email" autocomplete="email" data-key="ew-email"></div>' +
+        '<div class="field"><label for="ew-pw">eWeLink password</label><input id="ew-pw" name="password" type="password" autocomplete="current-password" data-key="ew-pw"></div>' +
+        '<div class="field"><label for="ew-cc">Country code</label><input id="ew-cc" name="countryCode" type="text" value="+62" data-key="ew-cc"></div>' +
+        (S.gateError ? '<p class="error" role="alert">' + esc(S.gateError) + '</p>' : '') +
+        '<button class="btn" type="submit" data-key="ew-link-save"' + (S.accountBusy ? ' disabled' : '') + '>' + (S.accountBusy ? 'Signing in to eWeLink…' : 'Link account') + '</button></form>';
+      html += noteBelow('Signs in the way the eWeLink app does and tests it before saving. Your password is stored encrypted and never shown. Devices you assign to a home show there as plug tiles.');
+      return html;
+    }
     if (!ew.linked) {
       html += '<div class="list"><button class="list-row" data-act="ewelink-link" data-key="ewelink-link"><span class="label">Link eWeLink account</span>' + icon('chevron', 16) + '</button></div>';
       html += noteBelow(ew.mode === 'unofficial' ? 'Signs in with the eWeLink account set on the server. No sign-in page needed.' : 'This opens eWeLink\'s sign-in page. After you allow it, you are sent back here and the account is linked.');
       return html;
     }
-    html += '<div class="list"><div class="list-row"><span class="label">Account linked</span><span class="value">eWeLink</span></div>' +
+    html += '<div class="list"><div class="list-row"><span class="label">Account linked</span><span class="value">' + esc(ew.email || 'eWeLink') + '</span></div>' +
       '<button class="list-row" data-act="ewelink-unlink" data-key="ewelink-unlink"><span class="label">' + (S.ewelinkUnlinkArmed ? 'Tap again to unlink' : 'Unlink account') + '</span>' + icon('chevron', 16) + '</button></div>';
     const homes = (data && data.homes) || [];
     if (!ew.devices.length) {
@@ -6906,7 +6916,7 @@ function kClockPicker() {
       html += chevRow('tab', 'people', 'people-open', 'People', n ? n + (n === 1 ? ' person' : ' people') : '');
     }
     html += chevRow('tab', 'icons', 'icons-open', 'Device icons', '');
-    if (!isTenant()) html += chevRow('tab', 'ewelink', 'ewelink-open', 'eWeLink', S.ewelink && S.ewelink !== 'loading' ? (S.ewelink.linked ? 'Linked' : 'Not linked') : '');
+    html += chevRow('tab', 'ewelink', 'ewelink-open', 'eWeLink', S.ewelink && S.ewelink !== 'loading' ? (S.ewelink.linked ? 'Linked' : 'Not linked') : '');
     if (isTenant()) html += chevRow('tab', 'account', 'account-open', 'Account', S.account && S.account.email ? S.account.email : '');
     if (data && (data.rooms || []).length) { const fl = floorCfg(data.homeId).list.length; html += chevRow('tab', 'floors', 'floors-open', 'Floors', fl ? fl + (fl === 1 ? ' floor' : ' floors') : 'Off'); }
     html += chevRow('kiosk-enter', null, 'kiosk-open', 'HomeView', 'Clock, scenes, devices');
@@ -8225,6 +8235,17 @@ function kClockPicker() {
     if (form.dataset.act === 'user-add') { e.preventDefault(); addUser(); return; }
     if (form.dataset.act === 'pw-save') { e.preventDefault(); changePassword(); return; }
     if (form.dataset.act === 'account-setup') { e.preventDefault(); submitTuyaSetup(form); return; }
+    if (form.dataset.act === 'ewelink-link-form') {
+      e.preventDefault();
+      S.accountBusy = true; S.gateError = ''; render();
+      try {
+        await api('ewelink', { method: 'POST', body: { action: 'link', email: form.elements.email.value.trim(), password: form.elements.password.value, countryCode: form.elements.countryCode.value.trim() } });
+        toast('eWeLink linked');
+        S.ewelink = null; loadEwelink();
+      } catch (err) { S.gateError = err.message; }
+      S.accountBusy = false; render();
+      return;
+    }
     if (form.dataset.act === 'account-password') {
       e.preventDefault();
       try {
