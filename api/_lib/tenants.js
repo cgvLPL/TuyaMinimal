@@ -3,6 +3,7 @@
 //   tenant:<id>            the account record (secret encrypted, see secrets.js)
 //   tenantemail:<sha256>   email -> tenant id (duplicate sign-up check)
 //   tenants:index          [tenantId, …] for the automation runner
+//   tenants:signup-paused  true while the owner has paused new sign-ups
 // Everything a household owns (settings, users, activity, caches, automation
 // state) lives under t:<id>: keys via store.js/context.js.
 const crypto = require('crypto');
@@ -45,6 +46,52 @@ async function saveTenant(t) { await store.rawSetJSON(tenantKey(t.id), t); }
 async function listTenantIds() {
   const ids = await store.rawGetJSON('tenants:index', []);
   return Array.isArray(ids) ? ids.filter((x) => typeof x === 'string') : [];
+}
+
+// Sign-up pause (owner admin): existing households are unaffected; only the
+// public signup op checks this. Key sits under tenants: so store.js GLOBAL
+// already keeps it unprefixed in every tenant context.
+async function signupPaused() {
+  if (!store.enabled()) return false;
+  return !!(await store.rawGetJSON('tenants:signup-paused', false));
+}
+async function setSignupPaused(paused) {
+  await store.rawSetJSON('tenants:signup-paused', !!paused);
+  return !!paused;
+}
+
+// Owner-admin view of a household: identity + status only, never secrets,
+// hashes or Tuya/eWeLink credentials.
+function adminHousehold(tenant) {
+  return {
+    id: tenant.id, email: tenant.email, name: tenant.name || '',
+    created: tenant.created, disabled: !!tenant.disabled,
+    configured: !!tenant.tuya, ewelinkLinked: !!(tenant.ewelink && tenant.ewelink.email)
+  };
+}
+async function listHouseholds() {
+  const out = [];
+  for (const id of await listTenantIds()) {
+    const t = await getTenant(id);
+    if (t) out.push(adminHousehold(t));
+  }
+  return out.sort((a, b) => (a.created || 0) - (b.created || 0));
+}
+// Disable = sign-in and existing sessions stop at once (auth.resolve checks
+// disabled on every request; sessions are also deleted so re-enabling does
+// not resurrect old tokens). Data is kept; enable reverses it.
+async function setTenantDisabled(id, disabled) {
+  const tenant = await getTenant(String(id || ''));
+  if (!tenant) throw new TuyaError('No such household.', 'not_found', 404);
+  tenant.disabled = !!disabled;
+  await saveTenant(tenant);
+  if (tenant.disabled) {
+    const sessions = await store.listPrefix('sess:').catch(() => []);
+    for (const sess of sessions) {
+      if (sess.value && sess.value.tenantId === tenant.id) await store.rawDel(sess.key).catch(() => null);
+    }
+  }
+  return adminHousehold(tenant);
 }
 
 async function createTenant({ email, name, passwordHash }) {
@@ -205,5 +252,6 @@ module.exports = {
   getTenant, tenantByEmail, saveTenant, listTenantIds, createTenant,
   tuyaConfigOf, ewelinkConfigOf, publicEwelink, setEwelink, clearEwelink,
   publicAccount, deleteTenant, rateLimit,
+  signupPaused, setSignupPaused, listHouseholds, setTenantDisabled,
   emailConfigured, issueToken, redeemToken, verifyTurnstile
 };

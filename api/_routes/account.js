@@ -11,6 +11,10 @@
 //          POST { op:'password', current, password }  (household owner)
 //          POST { op:'resend-verify' }
 //          POST { op:'delete', password }             (household owner)
+// Server owner only (owner household, not People/guests/tenants):
+//          POST { op:'admin-households' }             → household list + pause state
+//          POST { op:'admin-disable', id, disabled }  → disable/enable a household
+//          POST { op:'admin-signup-pause', paused }   → pause/resume new sign-ups
 const crypto = require('crypto');
 const { handler } = require('../_lib/http');
 const { TuyaError, callWith, configFrom, HOSTS } = require('../_lib/tuya');
@@ -26,6 +30,9 @@ const shaHex = (t) => crypto.createHash('sha256').update(String(t)).digest('hex'
 
 async function signup(req, body) {
   tenants.requireSignup();
+  if (await tenants.signupPaused()) {
+    throw new TuyaError('New sign-ups are paused right now. Try again later.', 'signup_paused', 403);
+  }
   await tenants.rateLimit(req, 'signup', 5, 3600);
   await tenants.verifyTurnstile(req, body.turnstileToken);
   const email = tenants.normalizeEmail(body.email);
@@ -49,6 +56,7 @@ const publicHandler = handler(['POST'], async (req, body) => {
     case 'config':
       return {
         signup: tenants.signupConfigured(),
+        signupPaused: await tenants.signupPaused(),
         emailVerification: tenants.emailConfigured(),
         turnstileSiteKey: process.env.TURNSTILE_SITE_KEY || null
       };
@@ -88,6 +96,17 @@ const publicHandler = handler(['POST'], async (req, body) => {
     default: throw bad('Unknown operation.');
   }
 }, { public: true });
+
+// Operator admin: only the server owner's own session (owner household +
+// owner role). Tenant owners, guests and People (member or admin) get 403 —
+// ctx.tenantId() is 'owner' for guests in the owner home too, so the guest
+// flag and owner flag both matter.
+function requireOperator(req) {
+  if (ctx.tenantId() !== 'owner' || !req.user || !req.user.owner
+      || req.user.role !== 'admin' || req.user.guest) {
+    throw new TuyaError('Only the server owner can do this.', 'forbidden', 403);
+  }
+}
 
 function requireTenantOwner(req) {
   if (!req.user || !req.user.owner || ctx.tenantId() === 'owner') {
@@ -131,7 +150,8 @@ const authHandler = handler(['GET', 'POST'], async (req, body) => {
   if (req.user && req.user.guest) throw new TuyaError('Guests can\'t change the host household\'s account.', 'forbidden', 403);
   if (req.method === 'GET') {
     if (ctx.tenantId() === 'owner') {
-      return { account: null, ownerHousehold: true, signup: tenants.signupConfigured() };
+      return { account: null, ownerHousehold: true, signup: tenants.signupConfigured(),
+        signupPaused: await tenants.signupPaused() };
     }
     const tenant = ctx.current().tenant;
     return {
@@ -140,6 +160,21 @@ const authHandler = handler(['GET', 'POST'], async (req, body) => {
     };
   }
   switch (body.op) {
+    case 'admin-households': {
+      requireOperator(req);
+      return { households: await tenants.listHouseholds(), signupPaused: await tenants.signupPaused() };
+    }
+    case 'admin-disable': {
+      requireOperator(req);
+      if (typeof body.disabled !== 'boolean') throw bad('Say whether to disable or enable the household.');
+      const household = await tenants.setTenantDisabled(body.id, body.disabled);
+      return { ok: true, household, households: await tenants.listHouseholds() };
+    }
+    case 'admin-signup-pause': {
+      requireOperator(req);
+      if (typeof body.paused !== 'boolean') throw bad('Say whether sign-ups are paused.');
+      return { ok: true, signupPaused: await tenants.setSignupPaused(body.paused) };
+    }
     case 'setup': return setup(req, body);
     case 'invite-accept': {
       const tenant = requireTenantOwner(req);

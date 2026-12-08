@@ -1134,6 +1134,7 @@
     invitesHost: null,     // invitations this household sent + its guests
     inviteForm: { email: '', homeId: '', role: 'member', error: '', busy: false, open: false },
     inviteRevoke: null, leaveArmed: null,
+    adminHouseholds: null, adminSignupPaused: null, adminArmed: null, adminBusy: false, adminError: '', // owner admin (Me > Admin)
     kRoom: store.get('kRoom') || 'All',
     kFace: /^(clock|weather|mod\d*)$/.test(store.get('kFace') || '') ? store.get('kFace') : 'clock',
     kHomeRoom: store.get('kHomeRoom') || 'All',  // room shown on the Home pages (All = favourites)  // wall tablet face: Clock, Home (favourites) or All controls
@@ -1152,7 +1153,7 @@
     authMode: 'login',   // login | signup | reset | reset-token
     resetToken: '',
     account: null,       // public household account status (null = owner household)
-    accountCfg: null,    // { signup, emailVerification, turnstileSiteKey }
+    accountCfg: null,    // { signup, signupPaused, emailVerification, turnstileSiteKey }
     accountBusy: false,
     room: 'All',
     specs: {},           // deviceId -> { codes, writable } | 'loading'
@@ -1288,7 +1289,7 @@
     if (h === 'scenes' || h === 'me') return { view: h };
     return { view: 'devices' };
   }
-  const ME_PAGES = ['people', 'appearance', 'settings', 'about', 'attention', 'floors', 'ewelink', 'account'];
+  const ME_PAGES = ['people', 'appearance', 'settings', 'about', 'attention', 'floors', 'ewelink', 'account', 'admin'];
   function inEditor() { const v = route().view; return v === 'scene-edit' || v === 'auto-edit'; }
   function go(hash) {
     if (location.hash === '#' + hash) render(); else location.hash = hash;
@@ -6970,6 +6971,11 @@ function kClockPicker() {
     }
     html += chevRow('tab', 'icons', 'icons-open', 'Device icons', '');
     html += chevRow('tab', 'ewelink', 'ewelink-open', 'eWeLink', S.ewelink && S.ewelink !== 'loading' ? (S.ewelink.linked ? 'Linked' : 'Not linked') : '');
+    if (isOperator()) {
+      html += chevRow('tab', 'admin', 'admin-open', 'Admin',
+        S.adminSignupPaused ? 'Sign-ups paused'
+          : (Array.isArray(S.adminHouseholds) ? S.adminHouseholds.length + (S.adminHouseholds.length === 1 ? ' household' : ' households') : ''));
+    }
     if (isTenant()) {
       if (S.accountInvites === null && live) loadAccountStatus();
       const pending = Array.isArray(S.accountInvites) ? S.accountInvites.length : 0;
@@ -7044,6 +7050,49 @@ function kClockPicker() {
       '<div class="field"><label for="ac-del-pw">Delete household — enter your password</label><input id="ac-del-pw" name="password" type="password" autocomplete="current-password" data-key="ac-del-pw"></div>' +
       '<button class="btn danger-btn" type="submit" data-key="ac-delete">' + (S.deleteArmed ? 'Tap again to delete everything' : 'Delete household') + '</button></form>' +
       noteBelow('Deleting removes your account, encrypted Tuya secret, settings, people and activity from this server. Your Tuya devices and Tuya account are untouched.');
+    return html;
+  }
+
+  // Server-owner admin: households on this server + the sign-up pause.
+  // Visible only to the owner household's owner; the server re-checks.
+  const isOperator = () => {
+    const u = S.ownMe || (S.me && !S.me.guest ? S.me : null);
+    return S.mode === 'live' && !!u && u.owner && u.role === 'admin' && u.tenantId === 'owner';
+  };
+  async function loadAdmin() {
+    if (S.adminBusy) return;
+    S.adminBusy = true;
+    try {
+      const r = await api('account', { method: 'POST', body: { op: 'admin-households' } });
+      S.adminHouseholds = Array.isArray(r.households) ? r.households : [];
+      S.adminSignupPaused = !!r.signupPaused; S.adminError = '';
+    } catch (e) { S.adminHouseholds = []; S.adminError = e.message; }
+    S.adminBusy = false; render();
+  }
+  function adminView() {
+    let html = subHead('Me', 'Admin', 'me', 'admin-back');
+    if (!isOperator()) return html + noteBelow('Only the server owner can see this.');
+    if (S.adminHouseholds === null) { loadAdmin(); return html + loadingView(); }
+    html += '<h2 class="section-title">New sign-ups</h2><div class="list">' +
+      '<div class="list-row"><span class="label" id="admin-pause-label">Pause new sign-ups</span>' +
+      '<button class="switch" role="switch" aria-checked="' + !!S.adminSignupPaused + '" aria-labelledby="admin-pause-label" data-act="admin-signup-pause" data-key="admin-pause"><span class="knob"></span></button></div></div>' +
+      noteBelow('Paused sign-ups turn away new households only — everyone already here keeps working.');
+    html += '<h2 class="section-title">Households</h2>';
+    if (S.adminError) html += '<p class="error" role="alert">' + esc(S.adminError) + '</p>';
+    const list = S.adminHouseholds;
+    html += '<div class="list">' + (list.length ? list.map((h) => {
+      const armed = S.adminArmed === h.id;
+      const bits = [h.created ? 'Joined ' + new Date(h.created).toLocaleDateString() : '',
+        h.configured ? 'Tuya connected' : 'Not set up',
+        h.ewelinkLinked ? 'eWeLink linked' : '', h.disabled ? 'Disabled' : ''].filter(Boolean).join(' · ');
+      return '<div class="list-row user-row"><div class="user-top"><span class="label">' +
+        esc(h.name ? h.name + ' · ' + h.email : h.email) +
+        '<span class="floor-count">' + esc(bits) + '</span></span>' +
+        '<button class="user-remove' + (armed ? ' armed' : '') + '" data-act="admin-toggle-household" data-id="' + esc(h.id) +
+        '" data-disabled="' + (h.disabled ? '0' : '1') + '" data-key="adm-' + esc(h.id) + '">' +
+        (armed ? 'Confirm' : h.disabled ? 'Enable' : 'Disable') + '</button></div></div>';
+    }).join('') : '<div class="list-row"><span class="label">No households yet</span></div>') + '</div>';
+    html += noteBelow('Disabling signs that household out everywhere at once and blocks sign-in until you enable it again. Nothing is deleted.');
     return html;
   }
 
@@ -7417,12 +7466,13 @@ function kClockPicker() {
         '<h1 class="title">Create your household</h1>' +
         '<p>Your own Home for your own Tuya devices. You connect your free Tuya Cloud project in the next step — nobody else can see or control your home.</p>' +
         authSwitch('signup') +
+        (cfg.signupPaused ? '<p class="note" role="alert">New sign-ups are paused right now. If you already have an account, sign in instead.</p>' : '') +
         '<div class="field"><label for="su-name">Your name</label><input id="su-name" name="name" autocomplete="name" data-key="su-name"></div>' +
         '<div class="field"><label for="su-email">Email</label><input id="su-email" name="email" type="email" autocomplete="email" required data-key="su-email"></div>' +
         '<div class="field"><label for="su-pw">Password (10+ characters)</label><input id="su-pw" name="pw" type="password" autocomplete="new-password" required data-key="su-pw"></div>' +
         (cfg.turnstileSiteKey ? '<div class="cf-turnstile" data-sitekey="' + esc(cfg.turnstileSiteKey) + '"></div>' : '') +
         err +
-        '<button class="btn" type="submit" data-key="signup-submit"' + (S.accountBusy ? ' disabled' : '') + '>Create household</button>' +
+        '<button class="btn" type="submit" data-key="signup-submit"' + (S.accountBusy || cfg.signupPaused ? ' disabled' : '') + '>Create household</button>' +
         '<p class="note">By creating an account you agree to the <a href="/terms.html" target="_blank" rel="noopener">terms</a> and <a href="/privacy.html" target="_blank" rel="noopener">privacy policy</a>. This is a free hobby project with no ads.</p>' +
         '</form></div>';
     }
@@ -7466,7 +7516,7 @@ function kClockPicker() {
 
   // Gentle page transitions: deeper screens slide in from the right, going back slides from the left,
   // switching tabs fades. Skipped after a swipe-back (it already animated) and for reduced motion.
-  const DEPTH = { devices: 1, scenes: 1, me: 1, device: 2, 'scene-edit': 2, 'auto-edit': 2, icons: 2, changelog: 3, activity: 2, backgrounds: 3, history: 2, people: 2, appearance: 2, settings: 2, about: 2, attention: 2, kiosk: 2, account: 2 };
+  const DEPTH = { devices: 1, scenes: 1, me: 1, device: 2, 'scene-edit': 2, 'auto-edit': 2, icons: 2, changelog: 3, activity: 2, backgrounds: 3, history: 2, people: 2, appearance: 2, settings: 2, about: 2, attention: 2, kiosk: 2, account: 2, admin: 2 };
   let skipAnim = false;
   function animateRoute(from, to, isWide) {
     if (skipAnim) { skipAnim = false; return; }
@@ -7623,6 +7673,8 @@ function kClockPicker() {
       mainHtml = ewelinkView();
     } else if (r.view === 'account') {
       mainHtml = accountView();
+    } else if (r.view === 'admin') {
+      mainHtml = adminView();
     } else if (r.view === 'about') {
       mainHtml = aboutView();
     } else if (r.view === 'attention') {
@@ -8185,6 +8237,37 @@ function kClockPicker() {
       case 'invite-revoke':
         if (S.inviteRevoke !== id) { S.inviteRevoke = id; render(); setTimeout(() => { if (S.inviteRevoke === id) { S.inviteRevoke = null; render(); } }, 4000); break; }
         S.inviteRevoke = null; userOp({ op: 'invite-revoke', id }, 'Guest removed'); break;
+      case 'admin-signup-pause': {
+        const paused = !S.adminSignupPaused;
+        (async () => {
+          try {
+            const r = await api('account', { method: 'POST', body: { op: 'admin-signup-pause', paused } });
+            S.adminSignupPaused = !!r.signupPaused;
+            if (S.accountCfg) S.accountCfg.signupPaused = S.adminSignupPaused;
+            toast(S.adminSignupPaused ? 'New sign-ups paused' : 'New sign-ups open');
+          } catch (err) { toast(err.message); }
+          render();
+        })();
+        break;
+      }
+      case 'admin-toggle-household': {
+        if (S.adminArmed !== id) {
+          S.adminArmed = id; render();
+          setTimeout(() => { if (S.adminArmed === id) { S.adminArmed = null; render(); } }, 4000);
+          break;
+        }
+        S.adminArmed = null;
+        const disabled = el.dataset.disabled === '1';
+        (async () => {
+          try {
+            const r = await api('account', { method: 'POST', body: { op: 'admin-disable', id, disabled } });
+            if (Array.isArray(r.households)) S.adminHouseholds = r.households;
+            toast(disabled ? 'Household disabled — signed out everywhere' : 'Household enabled');
+          } catch (err) { toast(err.message); }
+          render();
+        })();
+        break;
+      }
       case 'user-form-open': S.userForm = { name: '', password: '', role: 'member', error: '', busy: false, open: true }; render(); focusFirst('uf-name'); break;
       case 'user-form-close': S.userForm.open = false; render(); break;
       case 'user-del':
@@ -8557,6 +8640,7 @@ function kClockPicker() {
     wipeVault(); store.del('appKey'); store.del('snap');
     S.key = ''; S.me = null; S.ownMe = null; S.users = null; S.data = null; S.specs = {}; S.account = null;
     S.accountInvites = null; S.invitesHost = null; S.homeTenant = ''; S.ownHomes = [];
+    S.adminHouseholds = null; S.adminSignupPaused = null; S.adminArmed = null; S.adminError = '';
     store.del('homeTenant'); store.del('ownHomes'); store.del('ownTenantId');
     S.authMode = 'login';
     S.gate = 'login'; S.gateError = '';

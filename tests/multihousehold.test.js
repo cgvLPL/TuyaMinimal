@@ -353,6 +353,63 @@ async function call(route, method, body, key, query, headers) {
   r = await call('ewelink', 'POST', { action: 'unlink' }, A);
   ok(r.status === 200 && !kv.get('tenant:' + idA).value.ewelink, 'A unlink wipes stored login');
 
+  console.log('owner admin: household list, disable, sign-up pause');
+  r = await call('account', 'POST', { op: 'admin-households' }, A);
+  ok(r.status === 403, 'tenant owner cannot list households');
+  r = await call('account', 'POST', { op: 'admin-disable', id: idB, disabled: true }, A);
+  ok(r.status === 403, 'tenant owner cannot disable another household');
+  r = await call('account', 'POST', { op: 'admin-signup-pause', paused: true }, A);
+  ok(r.status === 403, 'tenant owner cannot pause sign-ups');
+  r = await call('account', 'POST', { op: 'admin-households' }, kidLogin.body.token);
+  ok(r.status === 403, 'household person cannot list households');
+  r = await call('account', 'POST', { op: 'admin-households' }, B, null, guestHdr('owner'));
+  ok(r.status === 403, 'guest in owner home cannot list households');
+  await call('users', 'POST', { op: 'create', name: 'Helper', password: 'helper-password', role: 'admin' }, O);
+  const helperLogin = await call('login', 'POST', { password: 'helper-password' });
+  r = await call('account', 'POST', { op: 'admin-households' }, helperLogin.body.token);
+  ok(r.status === 403, 'owner-household People admin cannot list households');
+  r = await call('account', 'POST', { op: 'admin-households' }, O);
+  const listed = r.body.households;
+  ok(r.status === 200 && r.body.signupPaused === false, 'owner lists households, sign-ups open');
+  const rowA = listed.find((h) => h.id === idA), rowC = listed.find((h) => h.email === 'c@example.com');
+  ok(rowA && rowA.configured && !rowA.disabled && rowA.ewelinkLinked === false, 'list shows A configured, enabled, eWeLink unlinked');
+  ok(rowC && !rowC.configured, 'list shows C not set up');
+  ok(!/secret|hash|clientId|passwordBox/i.test(JSON.stringify(listed)), 'household list carries no secrets');
+  // Pause: new sign-ups refused, existing households unaffected.
+  r = await call('account', 'POST', { op: 'admin-signup-pause', paused: true }, O);
+  ok(r.status === 200 && r.body.signupPaused === true, 'owner pauses sign-ups');
+  r = await call('account', 'POST', { op: 'config' });
+  ok(r.body.signup === true && r.body.signupPaused === true, 'config reports sign-up paused');
+  r = await call('account', 'POST', { op: 'signup', email: 'd@example.com', password: 'dave-password-123' },
+    null, null, { 'x-forwarded-for': '203.0.113.50' });
+  ok(r.status === 403 && r.body.code === 'signup_paused', 'paused sign-up rejected with clear code');
+  r = await call('login', 'POST', { email: 'a@example.com', password: 'alice-password-1' });
+  ok(r.status === 200, 'existing household still signs in while paused');
+  r = await call('account', 'POST', { op: 'admin-signup-pause', paused: false }, O);
+  ok(r.status === 200 && r.body.signupPaused === false, 'owner resumes sign-ups');
+  r = await call('account', 'POST', { op: 'signup', email: 'd@example.com', password: 'dave-password-123' },
+    null, null, { 'x-forwarded-for': '203.0.113.50' });
+  ok(r.status === 200 && r.body.account.email === 'd@example.com', 'sign-up works again after unpause');
+  // Disable C: session + sign-in blocked at once; enable restores sign-in
+  // but not the revoked session.
+  const idC = rowC.id;
+  r = await call('account', 'POST', { op: 'admin-disable', id: idC, disabled: true }, O);
+  ok(r.status === 200 && r.body.household.disabled === true, 'owner disables C');
+  r = await call('account', 'GET', null, C);
+  ok(r.status === 401, 'disabled household session blocked immediately');
+  r = await call('login', 'POST', { email: 'c@example.com', password: 'carol-password-1' });
+  ok(r.status === 401, 'disabled household cannot sign in');
+  r = await call('account', 'GET', null, A);
+  ok(r.status === 200, 'other households unaffected by disable');
+  r = await call('account', 'POST', { op: 'admin-disable', id: 'h_nope', disabled: true }, O);
+  ok(r.status === 404, 'disabling unknown household 404s');
+  r = await call('account', 'POST', { op: 'admin-disable', id: idC, disabled: false }, O);
+  ok(r.status === 200 && r.body.household.disabled === false, 'owner re-enables C');
+  r = await call('login', 'POST', { email: 'c@example.com', password: 'carol-password-1' });
+  ok(r.status === 200, 're-enabled household signs in again');
+  r = await call('account', 'GET', null, C);
+  ok(r.status === 401, 'old session stays revoked after re-enable');
+
   console.log('delete account wipes the household');
   r = await call('account', 'POST', { op: 'delete', password: 'wrong-password' }, B);
   ok(r.status === 400, 'delete needs the account password');
