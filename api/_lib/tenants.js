@@ -106,7 +106,13 @@ function publicAccount(tenant) {
   return {
     id: tenant.id, email: tenant.email, name: tenant.name || '',
     created: tenant.created, emailVerified: !!tenant.emailVerified,
-    tuya: publicTuya(tenant), ewelink: publicEwelink(tenant), needsSetup: !tenant.tuya
+    tuya: publicTuya(tenant), ewelink: publicEwelink(tenant), needsSetup: !tenant.tuya,
+    // Shared homes other households invited this account into. Accepting one
+    // never replaces this household; grants sit alongside it.
+    grants: (Array.isArray(tenant.grants) ? tenant.grants : []).map((g) => ({
+      inviteId: g.inviteId, hostTenantId: g.hostTenantId, hostName: g.hostName,
+      homeId: String(g.homeId), homeName: g.homeName, role: g.role
+    }))
   };
 }
 
@@ -114,6 +120,7 @@ function publicAccount(tenant) {
 // sessions, email claim, index entry and the account record itself.
 async function deleteTenant(tenant) {
   const id = tenant.id;
+  await require('./invites').cleanupTenant(id).catch(() => null);
   await store.deletePrefix('t:' + id + ':');
   await store.deleteActivityTenant(id).catch(() => null);
   const sessions = await store.listPrefix('sess:').catch(() => []);

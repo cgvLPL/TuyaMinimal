@@ -13,6 +13,7 @@ const { handler, requireId } = require('../_lib/http');
 const { DEFAULT_BACKGROUND, cleanActions, bad, withIrFallback, splitEw } = require('../_lib/rules');
 const activity = require('../_lib/activity');
 const store = require('../_lib/store');
+const access = require('../_lib/access');
 
 const appId = () => 'app-' + ('00000000' + Math.random().toString(36).slice(2)).slice(-8);
 
@@ -30,6 +31,7 @@ const noWaits = (actions) => {
 
 module.exports = handler(['POST'], async (req, body) => {
   const homeId = requireId(String(body.homeId || ''), 'home');
+  access.requireHome(req.user, homeId);
   if (body.op === 'delete') {
     const sceneId = requireId(String(body.sceneId || ''), 'scene');
     if (sceneId.startsWith('app-')) {

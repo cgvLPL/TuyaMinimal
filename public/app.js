@@ -4,7 +4,7 @@
 
   // Shown in Me > About > Version, newest first. Add an entry with every release.
   const CHANGELOG = [
-    {"v": "2.94.00", "items": ["Home now supports many households: anyone can create an account with email and password and control only their own home. The original household keeps working exactly as before.", "New households connect their own Tuya Cloud project in a setup wizard that tests the credentials live before saving; the Access Secret is stored encrypted and never shown again.", "Each household can link its own eWeLink account in Me > eWeLink — the login is tested before saving, the password is stored encrypted, and unlinking deletes it. eWeLink devices show in the home you assign them to and work in scenes and automations.", "Me > Account lets a household change its Tuya connection and password, or delete the household and everything stored for it. Privacy policy and terms pages are linked from sign-up and Account.", "Sign-up has a bot check and rate limits, and new households refresh live updates every 10 seconds by default to save their Tuya API allowance."]},
+    {"v": "2.94.00", "items": ["Home now supports many households: anyone can create an account with email and password and control only their own home. The original household keeps working exactly as before.", "New households connect their own Tuya Cloud project in a setup wizard that tests the credentials live before saving; the Access Secret is stored encrypted and never shown again.", "Each household can link its own eWeLink account in Me > eWeLink — the login is tested before saving, the password is stored encrypted, and unlinking deletes it. eWeLink devices show in the home you assign them to and work in scenes and automations.", "Me > Account lets a household change its Tuya connection and password, or delete the household and everything stored for it. Privacy policy and terms pages are linked from sign-up and Account.", "Sign-up has a bot check and rate limits, and new households refresh live updates every 10 seconds by default to save their Tuya API allowance.", "Share a home with another account: in Me > People, invite them by email to one home and choose their power there — member or admin. They keep their own household, accept in Me > Account, and the shared home sits next to their own in the home picker. Remove a guest anytime; guests can leave too."]},
     {"v": "2.93.44", "items": ["Scenes and automations saved before brand minimums existed now respect them too — an old 16° for a Daikin is raised to 18° when it runs, and fixed for good when you open and re-save it."]},
     {"v": "2.93.43", "items": ["Air conditioners now stop at their brand's lowest temperature — for example a Daikin stops at 18° instead of 16°."]},
     {"v": "2.93.42", "items": ["App automations can now use weather conditions — outside temperature, humidity, sky, wind and air quality at your home."]},
@@ -1127,6 +1127,13 @@
     mode: new URLSearchParams(location.search).has('demo') ? 'demo' : (store.get('mode') || 'live'),
     key: store.get('appKey') || '',
     homeId: store.get('homeId') || '',
+    homeTenant: store.get('homeTenant') || '',  // host tenant id when the selected home is shared with this account
+    ownHomes: (() => { try { return JSON.parse(store.get('ownHomes') || '[]') || []; } catch (e) { return []; } })(),
+    ownMe: null,        // signed-in user in their OWN household (S.me is the guest user inside a shared home)
+    accountInvites: null,  // pending invitations for this account
+    invitesHost: null,     // invitations this household sent + its guests
+    inviteForm: { email: '', homeId: '', role: 'member', error: '', busy: false, open: false },
+    inviteRevoke: null, leaveArmed: null,
     kRoom: store.get('kRoom') || 'All',
     kFace: /^(clock|weather|mod\d*)$/.test(store.get('kFace') || '') ? store.get('kFace') : 'clock',
     kHomeRoom: store.get('kHomeRoom') || 'All',  // room shown on the Home pages (All = favourites)  // wall tablet face: Clock, Home (favourites) or All controls
@@ -1287,11 +1294,34 @@
     if (location.hash === '#' + hash) render(); else location.hash = hash;
   }
 
+  // ---------- Shared homes (invitations) ----------
+  // One account keeps its own household AND can be a guest in homes from other
+  // households. Grants come with the account status; selecting a shared home
+  // sends x-home-tenant so the server runs that request as a guest there.
+  const ownTenantId = () => (S.account && S.account.id) || store.get('ownTenantId') ||
+    (S.ownMe && S.ownMe.tenantId) || (S.me && !S.me.guest ? S.me.tenantId : '') || '';
+  const sharedGrants = () => (S.account && Array.isArray(S.account.grants)) ? S.account.grants : [];
+  function allHomes() {
+    const own = (S.data && S.me && !S.me.guest && Array.isArray(S.data.homes)) ? S.data.homes : S.ownHomes;
+    const list = (own || []).map((h) => ({ id: h.id, name: h.name, tenantId: ownTenantId(), shared: false }));
+    for (const g of sharedGrants()) {
+      list.push({ id: g.homeId, name: g.homeName + ' · shared', tenantId: g.hostTenantId, shared: true, role: g.role, hostName: g.hostName });
+    }
+    return list;
+  }
+  const isSharedSelected = () => !!S.homeTenant && S.homeTenant !== ownTenantId();
+
   // ---------- API ----------
   async function api(path, opts) {
     opts = opts || {};
     if (S.mode === 'demo') return Demo.handle(path, opts);
     const headers = { 'x-app-key': S.key };
+    // Account/People/eWeLink always act on your OWN household, even while a
+    // shared home is selected.
+    const base = path.split('?')[0];
+    if (isSharedSelected() && !['account', 'users', 'ewelink', 'logout', 'login'].includes(base)) {
+      headers['x-home-tenant'] = S.homeTenant;
+    }
     if (opts.body) headers['Content-Type'] = 'application/json';
     let res;
     try {
@@ -1390,7 +1420,15 @@
         else Object.assign(d.status, exp.codes);
       }
       S.gate = null;
-      if (data.me) S.me = data.me;
+      if (data.me) {
+        S.me = data.me;
+        if (!data.me.guest) {
+          S.ownMe = data.me;
+          if (data.me.tenantId) store.set('ownTenantId', data.me.tenantId);
+          if (Array.isArray(data.homes)) { S.ownHomes = data.homes; store.set('ownHomes', JSON.stringify(data.homes)); }
+        }
+      }
+      if (S.mode === 'live' && ownTenantId() && ownTenantId() !== 'owner' && S.accountInvites === null) loadAccountStatus();
       S.sync = !!data.sync;
       if (data.settings && data.settings.icons) { S.icons = Object.assign({}, data.settings.icons); saveIcons(); }
       if (data.settings && data.settings.channelIcons) { S.channelIcons = Object.assign({}, data.settings.channelIcons); saveChannelIcons(); }
@@ -1427,7 +1465,12 @@
           ? 'Your app password was changed on the server. Enter the new one, then set up your PIN again.'
           : 'Please sign in again.';
         S.key = ''; store.del('appKey');
-      } else if (e.code === 'needs_setup') {
+      } else if (e.code === 'forbidden' && isSharedSelected()) {
+        // The host revoked this shared home: fall back to your own household.
+        S.homeTenant = ''; store.del('homeTenant'); S.homeId = ''; store.del('homeId');
+        S.data = null; toast('That shared home is no longer available.');
+        refresh();
+      } else if (e.code === 'needs_setup' && !isSharedSelected()) {
         S.gate = 'account-setup'; S.gateError = '';
         loadAccountStatus();
       } else if (e.code === 'not_configured') {
@@ -2566,7 +2609,7 @@
   // name over the blurred background, with a big row per home.
   const HOMES_ID = 'homes-pick';
   function homesDevice() {
-    const homes = (S.data && S.data.homes) || [];
+    const homes = allHomes();
     if (homes.length < 2) return null;
     return { id: HOMES_ID, name: 'Homes', category: '', product: '', online: true, room: '', status: {}, homesPick: true, homes };
   }
@@ -2575,17 +2618,22 @@
     // with a checkmark rather than a filled row.
     const cur = S.data && S.data.homeId;
     return '<div class="homes-list" role="listbox" aria-label="Homes">' + d.homes.map((h) => {
-      const on = h.id === cur;
+      const on = h.id === cur && (h.tenantId || '') === (isSharedSelected() ? S.homeTenant : ownTenantId());
       const n = on ? S.data.devices.length : null;
-      return '<button class="home-row' + (on ? ' on' : '') + '" role="option" aria-selected="' + on + '" data-act="home-choose" data-id="' + esc(h.id) + '" data-key="home-' + esc(h.id) + '">' +
+      return '<button class="home-row' + (on ? ' on' : '') + '" role="option" aria-selected="' + on + '" data-act="home-choose" data-id="' + esc(h.id) + '" data-tenant="' + esc(h.tenantId || '') + '" data-key="home-' + esc((h.tenantId || '') + '-' + h.id) + '">' +
         '<span class="home-row-ic" aria-hidden="true">' + roomGlyph('home', 26) + '</span><span class="home-row-txt"><span class="home-row-name">' + esc(h.name) + '</span>' +
-        (on ? '<span class="home-row-sub">' + n + ' accessor' + (n === 1 ? 'y' : 'ies') + '</span>' : '') + '</span>' +
+        (on ? '<span class="home-row-sub">' + n + ' accessor' + (n === 1 ? 'y' : 'ies') + '</span>'
+          : h.shared ? '<span class="home-row-sub">' + esc(h.hostName || 'Shared') + ' · ' + esc(h.role || 'member') + '</span>' : '') + '</span>' +
         '<span class="home-row-check" aria-hidden="true">' + (on ? icon('check', 22) : '') + '</span></button>';
     }).join('') + '</div>';
   }
-  function switchHome(id) {
-    if (!id || (S.data && id === S.data.homeId)) return;
-    S.homeId = id; store.set('homeId', id); S.room = 'All';
+  function switchHome(id, tenantId) {
+    const tenant = tenantId && tenantId !== ownTenantId() ? tenantId : '';
+    if (!id || (S.data && id === S.data.homeId && tenant === (isSharedSelected() ? S.homeTenant : ''))) return;
+    S.homeId = id; store.set('homeId', id);
+    S.homeTenant = tenant;
+    if (tenant) store.set('homeTenant', tenant); else store.del('homeTenant');
+    S.room = 'All';
     S.data = null; S.iconPicking = null; S.iconPickingCh = null; S.roomPicking = null; S.renaming = null; S.sceneState = {};
     if (route().view === 'device') history.replaceState(null, '', location.pathname + location.search + '#devices');
     refresh();
@@ -3820,8 +3868,9 @@
     if (!rooms.includes(S.room)) S.room = 'All';
     const shown = fDevs.filter((d) => S.room === 'All' || (S.room === 'Other' ? !d.room : d.room === S.room));
 
-    const homes = data.homes || [];
-    const homeName = home ? home.name : 'My Home';
+    const homes = allHomes();
+    const curHome = homes.find((h) => h.id === data.homeId && (h.tenantId || '') === (isSharedSelected() ? S.homeTenant : ownTenantId()));
+    const homeName = curHome ? curHome.name : (home ? home.name : 'My Home');
     const homeLine = homes.length > 1
       ? '<button class="home-pick home-btn" data-act="homes-open" data-key="home-head" aria-haspopup="dialog" aria-label="' + esc('Home: ' + homeName + '. Change home') + '">' +
         '<span class="home-name">' + esc(homeName) + '</span><span class="title-chevron" aria-hidden="true">' + icon('down', 16) + '</span></button>'
@@ -6796,7 +6845,8 @@ function kClockPicker() {
     '<div class="detail-head se-head-top"><button class="round-btn" data-act="tab" data-tab="' + (back || 'me') + '" data-key="' + key + '" aria-label="Back">' + icon('back', 20) + '</button>' +
     '<div><p class="sub">' + sub + '</p><h1 class="detail-title">' + title + '</h1></div></div>';
   const noteBelow = (t) => '<p class="note" style="text-align:left;margin-top:10px;max-width:none">' + t + '</p>';
-  const isAdminView = () => S.mode === 'demo' || (S.mode === 'live' && (!S.me || S.me.role === 'admin'));
+  // Admin of your OWN household (a guest role in a shared home never counts).
+  const isAdminView = () => S.mode === 'demo' || (S.mode === 'live' && (!S.ownMe && !S.me || (S.ownMe || S.me).role === 'admin'));
   const pollLabel = () => ({ 2000: 'Every 2 s', 4000: 'Every 4 s', 10000: 'Every 10 s', 30000: 'Every 30 s' })[S.pollMs] || 'Every ' + Math.round(S.pollMs / 1000) + ' s';
 
   // ---------- eWeLink ----------
@@ -6897,7 +6947,8 @@ function kClockPicker() {
     const data = S.data;
     const live = S.mode === 'live';
     const name = S.me ? S.me.name : (live ? 'Owner' : 'Sample home');
-    const role = S.me ? (S.me.owner ? 'Owner' : S.me.role === 'admin' ? 'Admin' : 'Member') : (live ? 'Connected' : 'Demo');
+    const ownUser = S.ownMe || S.me;
+    const role = ownUser ? (ownUser.owner ? 'Owner' : ownUser.role === 'admin' ? 'Admin' : 'Member') : (live ? 'Connected' : 'Demo');
     const sub = live ? (S.sync ? 'Synced across your devices' : 'This device only') : 'Sample devices';
     let html = '<div class="head"><div><h1 class="title">Me</h1></div></div>';
 
@@ -6906,9 +6957,11 @@ function kClockPicker() {
       (!live ? '<button class="chip" data-act="live" data-key="live">Connect</button>' : '') + '</div></div>';
 
     html += '<div class="list">';
-    if (data && data.homes && data.homes.length > 1) {
+    if (allHomes().length > 1) {
+      const curTenant = isSharedSelected() ? S.homeTenant : ownTenantId();
       html += '<div class="list-row"><label class="label" for="home-select">Home</label><select id="home-select" data-act="home" data-key="home-select">' +
-        data.homes.map((h) => '<option value="' + esc(h.id) + '"' + (h.id === data.homeId ? ' selected' : '') + '>' + esc(h.name) + '</option>').join('') + '</select></div>';
+        allHomes().map((h) => '<option value="' + esc((h.tenantId || '') + '|' + h.id) + '"' +
+          (h.id === (data && data.homeId) && (h.tenantId || '') === curTenant ? ' selected' : '') + '>' + esc(h.name) + '</option>').join('') + '</select></div>';
     }
     if (S.mode === 'demo' || S.sync) html += chevRow('tab', 'activity', 'activity-open', 'Activity', 'Who did what');
     if (isAdminView()) {
@@ -6917,7 +6970,13 @@ function kClockPicker() {
     }
     html += chevRow('tab', 'icons', 'icons-open', 'Device icons', '');
     html += chevRow('tab', 'ewelink', 'ewelink-open', 'eWeLink', S.ewelink && S.ewelink !== 'loading' ? (S.ewelink.linked ? 'Linked' : 'Not linked') : '');
-    if (isTenant()) html += chevRow('tab', 'account', 'account-open', 'Account', S.account && S.account.email ? S.account.email : '');
+    if (isTenant()) {
+      if (S.accountInvites === null && live) loadAccountStatus();
+      const pending = Array.isArray(S.accountInvites) ? S.accountInvites.length : 0;
+      html += chevRow('tab', 'account', 'account-open', 'Account',
+        pending ? pending + (pending === 1 ? ' invitation' : ' invitations')
+          : (S.account && S.account.email ? S.account.email : ''));
+    }
     if (data && (data.rooms || []).length) { const fl = floorCfg(data.homeId).list.length; html += chevRow('tab', 'floors', 'floors-open', 'Floors', fl ? fl + (fl === 1 ? ' floor' : ' floors') : 'Off'); }
     html += chevRow('kiosk-enter', null, 'kiosk-open', 'HomeView', 'Clock, scenes, devices');
     html += '</div>';
@@ -6947,6 +7006,27 @@ function kClockPicker() {
     if (!a.emailVerified) {
       html += '<div class="list"><button class="list-row" data-act="resend-verify" data-key="resend-verify"><span class="label">Resend verification email</span>' + icon('chevron', 16) + '</button></div>';
     }
+    if (S.accountInvites === null) loadAccountStatus();
+    const pendingInvites = Array.isArray(S.accountInvites) ? S.accountInvites : [];
+    if (pendingInvites.length) {
+      html += '<h2 class="section-title">Invitations</h2><div class="list">' + pendingInvites.map((inv) =>
+        '<div class="list-row user-row"><div class="user-top"><span class="label">' + esc(inv.homeName) +
+        '<span class="floor-count">Shared by ' + esc(inv.hostName) + ' · you would be ' + esc(inv.role) + '</span></span></div>' +
+        '<div class="pin-actions"><button class="btn ghost" data-act="invite-decline" data-id="' + esc(inv.id) + '" data-key="invdec-' + esc(inv.id) + '">Decline</button>' +
+        '<button class="btn" data-act="invite-accept" data-id="' + esc(inv.id) + '" data-key="invacc-' + esc(inv.id) + '">Accept</button></div></div>'
+      ).join('') + '</div>' +
+      noteBelow('Accepting adds this home next to your own — your household, devices and settings stay exactly as they are.');
+    }
+    const grants = sharedGrants();
+    if (grants.length) {
+      html += '<h2 class="section-title">Shared with you</h2><div class="list">' + grants.map((g) => {
+        const armed = S.leaveArmed === g.inviteId;
+        return '<div class="list-row user-row"><div class="user-top"><span class="label">' + esc(g.homeName) +
+          '<span class="floor-count">Shared by ' + esc(g.hostName) + ' · ' + esc(g.role) + '</span></span>' +
+          '<button class="user-remove' + (armed ? ' armed' : '') + '" data-act="invite-leave" data-id="' + esc(g.inviteId) +
+          '" data-key="invleave-' + esc(g.inviteId) + '">' + (armed ? 'Confirm' : 'Leave') + '</button></div></div>';
+      }).join('') + '</div>';
+    }
     html += '<h2 class="section-title">Tuya connection</h2>' +
       '<form class="user-form" data-act="account-setup">' + tuyaSetupFields(t) +
       (S.gateError ? '<p class="error" role="alert">' + esc(S.gateError) + '</p>' : '') +
@@ -6971,6 +7051,44 @@ function kClockPicker() {
     let html = subHead('Me', 'People', 'me', 'people-back');
     html += usersSection().replace('<h2 class="section-title">People</h2>', '');
     html += noteBelow('Members control devices, run scenes and switch automations. Admins can also edit scenes and automations and manage people. Everyone signs in with their own password.');
+    html += invitesSection();
+    return html;
+  }
+
+  // Invite another account (their own household stays theirs) into one home
+  // here. You choose their power: member or admin of that home only.
+  function invitesSection() {
+    if (!S.sync || S.mode !== 'live') return '';
+    let html = '<h2 class="section-title">Guests from other households</h2>';
+    const list = Array.isArray(S.invitesHost) ? S.invitesHost : [];
+    const homes = S.ownHomes.length ? S.ownHomes : ((S.data && !isSharedSelected() && S.data.homes) || []);
+    html += '<div class="list">';
+    html += list.map((inv) => {
+      const armed = S.inviteRevoke === inv.id;
+      const who = inv.inviteeName ? inv.inviteeName + ' · ' + inv.email : inv.email;
+      return '<div class="list-row user-row"><div class="user-top"><span class="label">' + esc(who) +
+        '<span class="floor-count">' + esc(inv.homeName) + ' · ' + esc(inv.role) +
+        (inv.status === 'pending' ? ' · invited' : '') + '</span></span>' +
+        '<button class="user-remove' + (armed ? ' armed' : '') + '" data-act="invite-revoke" data-id="' + esc(inv.id) +
+        '" data-key="invrev-' + esc(inv.id) + '">' + (armed ? 'Confirm' : inv.status === 'pending' ? 'Cancel invite' : 'Remove') + '</button></div></div>';
+    }).join('');
+    const F = S.inviteForm;
+    if (F.open) {
+      html += '<form class="user-form" data-act="invite-add" novalidate>' +
+        '<div class="field"><label for="inv-email">Their account email</label><input id="inv-email" name="email" type="email" autocomplete="off" data-key="inv-email"></div>' +
+        '<div class="field"><label for="inv-home">Home</label><select id="inv-home" name="homeId" data-key="inv-home">' +
+        homes.map((h) => '<option value="' + esc(h.id) + '">' + esc(h.name) + '</option>').join('') + '</select></div>' +
+        '<div class="field"><label for="inv-role">Their power in this home</label><select id="inv-role" name="role" data-key="inv-role">' +
+        '<option value="member">Member: control devices and run scenes</option>' +
+        '<option value="admin">Admin: also edit scenes and automations</option></select></div>' +
+        (F.error ? '<p class="error" role="alert">' + esc(F.error) + '</p>' : '') +
+        '<div class="pin-actions"><button type="button" class="btn ghost" data-act="invite-form-close" data-key="inv-cancel">Cancel</button>' +
+        '<button type="submit" class="btn" data-key="inv-save"' + (F.busy ? ' disabled' : '') + '>' + (F.busy ? 'Inviting…' : 'Send invitation') + '</button></div></form>';
+    } else {
+      html += '<button class="list-row" data-act="invite-form-open" data-key="inv-open"><span class="label">Invite to a home</span>' + icon('plus', 16) + '</button>';
+    }
+    html += '</div>';
+    html += noteBelow('They need an account first, and they keep their own household — this only shares the one home you pick, at the power you pick. You can remove a guest anytime.');
     return html;
   }
 
@@ -7007,7 +7125,7 @@ function kClockPicker() {
             '<button class="list-row" data-act="pin-off" data-key="pin-off"><span class="label">Turn off PIN</span><span class="value">Opens without unlocking</span></button>'
           : '<button class="list-row" data-act="pin-setup" data-key="pin-setup"><span class="label">Unlock with a PIN</span><span class="value">Off</span></button>';
       }
-      if (S.me && !S.me.owner && S.sync) html += pwFormView();
+      if ((S.ownMe || S.me) && !(S.ownMe || S.me).owner && S.sync) html += pwFormView();
       html += '<button class="list-row" data-act="lock" data-key="lock"><span class="label">Lock app</span><span class="value">' +
         (hasPin ? 'Asks for your PIN' : 'Asks for the password again') + '</span></button></div>';
       if (hasPin) html += noteBelow('Home also locks itself after 5 minutes in the background. After ' + PIN_TRIES + ' wrong PINs it asks for your password instead.');
@@ -7129,7 +7247,7 @@ function kClockPicker() {
 
   async function loadUsers() {
     S.users = 'loading';
-    try { S.users = (await api('users')).users || []; }
+    try { const r = await api('users'); S.users = r.users || []; S.invitesHost = r.invites || []; }
     catch (e) { S.users = { error: e.message }; }
     render();
   }
@@ -7176,7 +7294,7 @@ function kClockPicker() {
 
 
   // ---------- Public households (2.94.00) ----------
-  const isTenant = () => !!(S.me && S.me.tenantId && S.me.tenantId !== 'owner');
+  const isTenant = () => !!(ownTenantId() && ownTenantId() !== 'owner');
   async function loadAccountConfig() {
     if (S.accountCfg || S.mode !== 'live') return;
     try {
@@ -7194,7 +7312,8 @@ function kClockPicker() {
   async function loadAccountStatus() {
     try {
       const r = await api('account');
-      if (r.account) S.account = r.account;
+      if (r.account) { S.account = r.account; store.set('ownTenantId', r.account.id); }
+      if (Array.isArray(r.invites)) S.accountInvites = r.invites;
       render();
     } catch (e) { /* wizard still works without prefill */ }
   }
@@ -7203,8 +7322,20 @@ function kClockPicker() {
   function applyAccount(account) {
     if (!account) return false;
     S.account = account;
+    if (account.id) store.set('ownTenantId', account.id);
+    S.accountInvites = null;
     if (!store.get('pollMs')) { S.pollMs = 10000; store.set('pollMs', '10000'); }
-    if (account.needsSetup) { S.gate = 'account-setup'; S.gateError = ''; render(); return true; }
+    if (account.needsSetup) {
+      // No own Tuya project yet, but a shared home is waiting: go straight
+      // there. Their own setup can finish anytime from Me > Account.
+      const grant = sharedGrants()[0];
+      if (grant) {
+        S.homeTenant = grant.hostTenantId; store.set('homeTenant', grant.hostTenantId);
+        S.homeId = grant.homeId; store.set('homeId', grant.homeId);
+        return false;
+      }
+      S.gate = 'account-setup'; S.gateError = ''; render(); return true;
+    }
     return false;
   }
   const TUYA_REGIONS = [['sg', 'Singapore'], ['us', 'Western America'], ['us-e', 'Eastern America'],
@@ -8024,6 +8155,36 @@ function kClockPicker() {
       case 'ewelink-link': ewelinkLink(); break;
       case 'ewelink-unlink': ewelinkUnlink(); break;
       case 'ewelink-retry': S.ewelink = null; loadEwelink(); break;
+      case 'invite-accept': case 'invite-decline': case 'invite-leave': {
+        const act = el.dataset.act;
+        if (act === 'invite-leave' && S.leaveArmed !== id) {
+          S.leaveArmed = id; render();
+          setTimeout(() => { if (S.leaveArmed === id) { S.leaveArmed = null; render(); } }, 4000);
+          break;
+        }
+        S.leaveArmed = null;
+        (async () => {
+          try {
+            const r = await api('account', { method: 'POST', body: { op: act, id } });
+            if (r.account) S.account = r.account;
+            if (Array.isArray(r.invites)) S.accountInvites = r.invites;
+            toast(act === 'invite-accept' ? 'Shared home added — find it in the home picker'
+              : act === 'invite-decline' ? 'Invitation declined' : 'Left the shared home');
+            if (act === 'invite-leave' && isSharedSelected() &&
+                !sharedGrants().some((g) => g.hostTenantId === S.homeTenant && g.homeId === S.homeId)) {
+              S.homeTenant = ''; store.del('homeTenant'); S.homeId = ''; store.del('homeId'); S.data = null;
+            }
+            refresh();
+          } catch (err) { toast(err.message); }
+          render();
+        })();
+        break;
+      }
+      case 'invite-form-open': S.inviteForm = { email: '', homeId: '', role: 'member', error: '', busy: false, open: true }; render(); focusFirst('inv-email'); break;
+      case 'invite-form-close': S.inviteForm.open = false; render(); break;
+      case 'invite-revoke':
+        if (S.inviteRevoke !== id) { S.inviteRevoke = id; render(); setTimeout(() => { if (S.inviteRevoke === id) { S.inviteRevoke = null; render(); } }, 4000); break; }
+        S.inviteRevoke = null; userOp({ op: 'invite-revoke', id }, 'Guest removed'); break;
       case 'user-form-open': S.userForm = { name: '', password: '', role: 'member', error: '', busy: false, open: true }; render(); focusFirst('uf-name'); break;
       case 'user-form-close': S.userForm.open = false; render(); break;
       case 'user-del':
@@ -8040,7 +8201,7 @@ function kClockPicker() {
       case 'home-choose': {
         // Close the page first (it shrinks back into the home's name), then switch.
         if (qc) qcClose();
-        setTimeout(() => switchHome(id), 320);
+        setTimeout(() => switchHome(id, el.dataset.tenant || ''), 320);
         break;
       }
       case 'outdoor-air': { const od = outdoorDevice(); if (od) qcOpen(od, el); break; }
@@ -8217,7 +8378,8 @@ function kClockPicker() {
     } else if (act === 'fanspeed' && d) {
       send(d, [{ code: 'fan_speed_percent', value: Number(el.value) }], { fan_speed_percent: Number(el.value) });
     } else if (act === 'home') {
-      switchHome(el.value);
+      const parts = String(el.value).split('|');
+      switchHome(parts.slice(1).join('|'), parts[0]);
     }
   });
 
@@ -8233,6 +8395,19 @@ function kClockPicker() {
       return;
     }
     if (form.dataset.act === 'user-add') { e.preventDefault(); addUser(); return; }
+    if (form.dataset.act === 'invite-add') {
+      e.preventDefault();
+      const F = S.inviteForm;
+      F.busy = true; F.error = ''; render();
+      try {
+        const r = await api('users', { method: 'POST', body: { op: 'invite', email: form.elements.email.value.trim(), homeId: form.elements.homeId.value, role: form.elements.role.value } });
+        if (r.invites) S.invitesHost = r.invites;
+        S.inviteForm = { email: '', homeId: '', role: 'member', error: '', busy: false, open: false };
+        toast('Invitation sent — they accept it in Me > Account');
+      } catch (err) { F.busy = false; F.error = err.message; }
+      render();
+      return;
+    }
     if (form.dataset.act === 'pw-save') { e.preventDefault(); changePassword(); return; }
     if (form.dataset.act === 'account-setup') { e.preventDefault(); submitTuyaSetup(form); return; }
     if (form.dataset.act === 'ewelink-link-form') {
@@ -8341,6 +8516,7 @@ function kClockPicker() {
     try {
       const r = await api('users', { method: 'POST', body });
       if (r.users) S.users = r.users;
+      if (r.invites) S.invitesHost = r.invites;
       toast(okMsg);
     } catch (e) { toast(e.message); }
     render();
@@ -8379,7 +8555,10 @@ function kClockPicker() {
   async function signOut() {
     if (S.mode === 'live') { try { await api('logout', { method: 'POST' }); } catch (e) { /* signing out locally anyway */ } }
     wipeVault(); store.del('appKey'); store.del('snap');
-    S.key = ''; S.me = null; S.users = null; S.data = null; S.specs = {}; S.account = null; S.authMode = 'login';
+    S.key = ''; S.me = null; S.ownMe = null; S.users = null; S.data = null; S.specs = {}; S.account = null;
+    S.accountInvites = null; S.invitesHost = null; S.homeTenant = ''; S.ownHomes = [];
+    store.del('homeTenant'); store.del('ownHomes'); store.del('ownTenantId');
+    S.authMode = 'login';
     S.gate = 'login'; S.gateError = '';
     render();
   }
@@ -9086,7 +9265,7 @@ function kClockPicker() {
       }
       if (path === 'logout') return { ok: true };
       if (path === 'users') {
-        if (!opts || !opts.method || opts.method === 'GET') return { users: clone(demoUsers) };
+        if (!opts || !opts.method || opts.method === 'GET') return { users: clone(demoUsers), invites: [] };
         if (b.op === 'create') {
           if (demoUsers.some((u) => u.name.toLowerCase() === String(b.name).toLowerCase())) { const e = new Error('That name is taken.'); throw e; }
           demoUsers.push({ id: 'u' + Date.now(), name: b.name, role: b.role, owner: false });
@@ -9094,7 +9273,7 @@ function kClockPicker() {
         if (b.op === 'role') demoUsers.forEach((u) => { if (u.id === b.id) u.role = b.role; });
         if (b.op === 'homes') demoUsers.forEach((u) => { if (u.id === b.id) u.homes = b.homes; });
         if (b.op === 'delete') demoUsers = demoUsers.filter((u) => u.id !== b.id);
-        return { users: clone(demoUsers) };
+        return { users: clone(demoUsers), invites: [] };
       }
       if (path.startsWith('automation-edit?') && /[?&]city=1/.test(path)) return { cityId: '2643743', cityName: 'London' };
       if (path.startsWith('automation-edit?')) {

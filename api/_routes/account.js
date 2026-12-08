@@ -19,6 +19,7 @@ const store = require('../_lib/store');
 const tenants = require('../_lib/tenants');
 const secrets = require('../_lib/secrets');
 const ctx = require('../_lib/context');
+const invites = require('../_lib/invites');
 
 const bad = (m) => new TuyaError(m, 'bad_request', 400);
 const shaHex = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
@@ -127,14 +128,34 @@ async function setup(req, body) {
 }
 
 const authHandler = handler(['GET', 'POST'], async (req, body) => {
+  if (req.user && req.user.guest) throw new TuyaError('Guests can\'t change the host household\'s account.', 'forbidden', 403);
   if (req.method === 'GET') {
     if (ctx.tenantId() === 'owner') {
       return { account: null, ownerHousehold: true, signup: tenants.signupConfigured() };
     }
-    return { account: tenants.publicAccount(ctx.current().tenant) };
+    const tenant = ctx.current().tenant;
+    return {
+      account: tenants.publicAccount(tenant),
+      invites: tenant ? await invites.pendingFor(tenant.email).catch(() => []) : []
+    };
   }
   switch (body.op) {
     case 'setup': return setup(req, body);
+    case 'invite-accept': {
+      const tenant = requireTenantOwner(req);
+      const inv = await invites.acceptInvite(tenant, String(body.id || ''));
+      return { ok: true, account: tenants.publicAccount(tenant), invites: await invites.pendingFor(tenant.email), homeName: inv.homeName };
+    }
+    case 'invite-decline': {
+      const tenant = requireTenantOwner(req);
+      await invites.declineInvite(tenant, String(body.id || ''));
+      return { ok: true, account: tenants.publicAccount(tenant), invites: await invites.pendingFor(tenant.email) };
+    }
+    case 'invite-leave': {
+      const tenant = requireTenantOwner(req);
+      await invites.leaveGrant(tenant, String(body.id || ''));
+      return { ok: true, account: tenants.publicAccount(tenant), invites: await invites.pendingFor(tenant.email) };
+    }
     case 'password': {
       const tenant = requireTenantOwner(req);
       if (!auth.verifyPassword(String(body.current || ''), tenant.hash)) throw bad('Your current password isn\'t right.');

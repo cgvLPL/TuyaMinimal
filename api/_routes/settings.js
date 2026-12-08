@@ -27,7 +27,22 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
   settings.hiddenChannels = settings.hiddenChannels || {};
   settings.floors = settings.floors || {};
   settings.ewelinkHomes = settings.ewelinkHomes || {};
-  if (req.method === 'GET') return settings;
+  if (req.method === 'GET') {
+    if (req.user && req.user.guest) {
+      // Guests only ever see the shared home's slice of the host's settings.
+      const keep = new Set((req.user.homes || []).map(String));
+      const trimmed = { icons: settings.icons, channelIcons: settings.channelIcons };
+      for (const k of ['order','hidden','shown','split','hiddenChannels','floors','ewelinkHomes']) {
+        trimmed[k] = {};
+        for (const [homeId, v] of Object.entries(settings[k] || {})) if (keep.has(String(homeId))) trimmed[k][homeId] = v;
+      }
+      return trimmed;
+    }
+    return settings;
+  }
+  if (req.user && req.user.guest && (body.ewelinkHomes || body.icons || body.channelIcons)) {
+    throw new TuyaError('Guests can\'t change household-wide settings in a shared home.', 'forbidden', 403);
+  }
   if (body.order && typeof body.order === 'object') {
     const homeId = String(body.order.homeId || '');
     if (!DEV.test(homeId)) throw new TuyaError('Unknown home.', 'bad_request', 400);

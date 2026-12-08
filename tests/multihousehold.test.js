@@ -83,7 +83,11 @@ global.fetch = async (url, opts) => {
   else if (/^\/v1\.0\/users\/[^/]+\/homes$/.test(u.pathname)) {
     const uid = u.pathname.split('/')[3];
     result = [{ home_id: 'home-' + uid, name: 'Home of ' + uid }];
+    if (uid === 'uidA123') result.push({ home_id: 'home2-uidA123', name: 'Second home of A' });
   } else if (/^\/v1\.0\/users\/[^/]+\/devices$/.test(u.pathname)) result = [];
+  else if (/^\/v1\.0\/homes\/[^/]+\/devices$/.test(u.pathname)) result = [{ id: 'dev-' + u.pathname.split('/')[3] }];
+  else if (/^\/v1\.0\/homes\/[^/]+\/scenes$/.test(u.pathname) && opts.method === 'POST') result = 'scene-new';
+  else if (/^\/v1\.0\/homes\/[^/]+\/(rooms|scenes|automations)$/.test(u.pathname)) result = [];
   else result = {};
   return { ok: true, status: 200, json: async () => ({ success: true, result }) };
 };
@@ -96,10 +100,10 @@ const secrets = require('../api/_lib/secrets');
 
 let passed = 0;
 function ok(cond, label) { assert(cond, label); passed++; console.log('  ok - ' + label); }
-async function call(route, method, body, key, query) {
+async function call(route, method, body, key, query, headers) {
   const req = {
     method, query: Object.assign({ r: route }, query || {}),
-    headers: Object.assign({ 'x-forwarded-for': '203.0.113.7' }, key ? { 'x-app-key': key } : {}),
+    headers: Object.assign({ 'x-forwarded-for': '203.0.113.7' }, key ? { 'x-app-key': key } : {}, headers || {}),
     body: body || {}, socket: {}
   };
   let status = 0, payload = null;
@@ -219,6 +223,89 @@ async function call(route, method, body, key, query) {
   await call('status', 'GET', null, B, { ids: '' });
   const clients = tuyaCalls.filter((c) => c.path.includes('/devices')).map((c) => c.clientId);
   ok(clients.includes('clientA123456') && clients.includes('clientB123456'), 'status polls signed per household');
+
+
+  console.log('cross-household invitations');
+  const guestHdr = (host) => ({ 'x-home-tenant': host });
+  r = await call('users', 'POST', { op: 'invite', email: 'nobody@example.com', homeId: 'home-uidA123', role: 'member' }, A);
+  ok(r.status === 400 && /sign up first/.test(r.body.error), 'invite to non-existent account rejected');
+  r = await call('users', 'POST', { op: 'invite', email: 'a@example.com', homeId: 'home-uidA123', role: 'member' }, A);
+  ok(r.status === 400, 'cannot invite own household');
+  r = await call('users', 'POST', { op: 'invite', email: 'b@example.com', homeId: 'home-uidA123', role: 'member' }, A);
+  ok(r.status === 200 && r.body.invites.length === 1 && r.body.invites[0].status === 'pending', 'A invites B as member');
+  const invAB = r.body.invites[0].id;
+  r = await call('users', 'POST', { op: 'invite', email: 'b@example.com', homeId: 'home-uidA123', role: 'admin' }, A);
+  ok(r.status === 400, 'duplicate invite rejected');
+  r = await call('account', 'GET', null, B);
+  ok(r.body.invites.length === 1 && r.body.invites[0].homeName === 'Home of uidA123', 'B sees pending invite');
+  r = await call('state', 'GET', null, B, { homeId: 'home-uidB123' });
+  ok(r.status === 200 && r.body.homeId === 'home-uidB123', 'B own home works before accepting');
+  r = await call('account', 'POST', { op: 'invite-accept', id: invAB }, B);
+  ok(r.status === 200 && r.body.account.grants.length === 1 && r.body.account.tuya.clientId === 'clientB123456',
+     'B accepts; grant added, own household untouched');
+  r = await call('state', 'GET', null, B, { homeId: 'home-uidB123' });
+  ok(r.status === 200 && r.body.homes.length === 1 && r.body.homes[0].id === 'home-uidB123' && !r.body.me.guest,
+     'B own home still works after accepting shared home');
+  r = await call('state', 'GET', null, B, { homeId: 'home-uidA123' }, guestHdr(idA));
+  ok(r.status === 200 && r.body.me.guest && r.body.me.role === 'member' && r.body.homes.length === 1
+     && r.body.homes[0].id === 'home-uidA123', 'B guest state lists only the granted home');
+  r = await call('state', 'GET', null, B, { homeId: 'home2-uidA123' }, guestHdr(idA));
+  ok(r.body.homeId === 'home-uidA123' && !r.body.homes.some((h) => h.id === 'home2-uidA123'),
+     'B cannot reach A second home');
+  r = await call('users', 'GET', null, B, null, guestHdr(idA));
+  ok(r.status === 403, 'guest cannot manage People');
+  r = await call('ewelink', 'GET', null, B, null, guestHdr(idA));
+  ok(r.status === 403, 'guest cannot reach host eWeLink link');
+  r = await call('settings', 'POST', { ewelinkHomes: { homeId: 'home-uidA123', ids: [] } }, B, null, guestHdr(idA));
+  ok(r.status === 403, 'guest cannot change ewelinkHomes');
+  r = await call('scene-edit', 'POST', { op: 'create', homeId: 'home-uidA123', name: 'Guest scene', actions: [] }, B, null, guestHdr(idA));
+  ok(r.status === 403, 'member guest cannot edit scenes');
+  // Admin grant on the second home: role is per home.
+  r = await call('users', 'POST', { op: 'invite', email: 'b@example.com', homeId: 'home2-uidA123', role: 'admin' }, A);
+  const invAB2 = r.body.invites.find((i) => i.homeId === 'home2-uidA123').id;
+  await call('account', 'POST', { op: 'invite-accept', id: invAB2 }, B);
+  r = await call('state', 'GET', null, B, { homeId: 'home2-uidA123' }, guestHdr(idA));
+  ok(r.body.me.role === 'admin' && r.body.homes.length === 2, 'admin guest role reflected, both granted homes listed');
+  r = await call('scene-edit', 'POST', { op: 'create', homeId: 'home2-uidA123', name: 'Admin guest scene', actions: [{ action_executor: 'device_issue', entity_id: 'dev-home2-uidA123', executor_property: { switch_1: true } }] }, B, null, guestHdr(idA));
+  ok(r.status === 200, 'admin guest can edit scenes in granted home');
+  r = await call('scene-edit', 'POST', { op: 'create', homeId: 'home-uidA123', name: 'Sneaky', actions: [] }, B, null, guestHdr(idA));
+  ok(r.status === 403, 'admin on one home does not leak into member home');
+  // Owner household as host.
+  r = await call('users', 'POST', { op: 'invite', email: 'b@example.com', homeId: 'home-owneruid123', role: 'member' }, O);
+  ok(r.status === 200 && r.body.invites.length === 1, 'owner household can invite');
+  const invOB = r.body.invites[0].id;
+  await call('account', 'POST', { op: 'invite-accept', id: invOB }, B);
+  r = await call('state', 'GET', null, B, { homeId: 'home-owneruid123' }, guestHdr('owner'));
+  ok(r.status === 200 && r.body.me.guest && r.body.homes[0].id === 'home-owneruid123', 'guest access to owner home works');
+  r = await call('account', 'GET', null, B);
+  ok(r.body.account.grants.length === 3, 'B holds grants from multiple households at once');
+  // Unconfigured household can accept + use a shared home.
+  const c = await call('account', 'POST', { op: 'signup', email: 'c@example.com', name: 'Carol', password: 'carol-password-1' }, null, null, { 'x-forwarded-for': '203.0.113.99' });
+  const C = c.body.token;
+  r = await call('users', 'POST', { op: 'invite', email: 'c@example.com', homeId: 'home-uidA123', role: 'member' }, A);
+  const invAC = r.body.invites.find((i) => i.email === 'c@example.com').id;
+  await call('account', 'POST', { op: 'invite-accept', id: invAC }, C);
+  r = await call('state', 'GET', null, C, { homeId: 'home-uidA123' }, guestHdr(idA));
+  ok(r.status === 200 && r.body.me.guest, 'unconfigured household can use shared home');
+  r = await call('state', 'GET', null, C);
+  ok(r.status === 409 && r.body.code === 'needs_setup', 'own home still needs setup');
+  // Decline + leave.
+  r = await call('users', 'POST', { op: 'invite', email: 'c@example.com', homeId: 'home2-uidA123', role: 'member' }, A);
+  const invAC2 = r.body.invites.find((i) => i.email === 'c@example.com' && i.homeId === 'home2-uidA123').id;
+  r = await call('account', 'POST', { op: 'invite-decline', id: invAC2 }, C);
+  ok(r.status === 200 && r.body.invites.length === 0, 'decline removes invite');
+  r = await call('account', 'POST', { op: 'invite-leave', id: invAC }, C);
+  ok(r.status === 200 && r.body.account.grants.length === 0, 'guest can leave shared home');
+  r = await call('state', 'GET', null, C, { homeId: 'home-uidA123' }, guestHdr(idA));
+  ok(r.status === 403, 'leaving cuts guest access');
+  // Revoke cuts access.
+  r = await call('users', 'POST', { op: 'invite-revoke', id: invAB }, A);
+  ok(r.status === 200, 'host revokes member grant');
+  r = await call('state', 'GET', null, B, { homeId: 'home-uidA123' }, guestHdr(idA));
+  ok(r.body.homes.length === 1 && r.body.homes[0].id === 'home2-uidA123', 'revoked home gone, other grant remains');
+  await call('users', 'POST', { op: 'invite-revoke', id: invAB2 }, A);
+  r = await call('state', 'GET', null, B, { homeId: 'home2-uidA123' }, guestHdr(idA));
+  ok(r.status === 403, 'revoking last grant cuts access entirely');
 
   console.log('eWeLink per-household link (unofficial)');
   r = await call('ewelink', 'GET', null, A);

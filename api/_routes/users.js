@@ -10,6 +10,8 @@ const auth = require('../_lib/auth');
 const store = require('../_lib/store');
 const activity = require('../_lib/activity');
 const ctx = require('../_lib/context');
+const invites = require('../_lib/invites');
+const { call, config } = require('../_lib/tuya');
 
 const bad = (m) => new TuyaError(m, 'bad_request', 400);
 const ROLES = ['admin', 'member'];
@@ -28,10 +30,15 @@ function checkPassword(pw, users, exceptId) {
 }
 
 module.exports = handler(['GET', 'POST'], async (req, body) => {
+  // Guests from another household never manage this household's people/invites.
+  if (req.user && req.user.guest) throw new TuyaError('Guests can\'t manage people in a shared home.', 'forbidden', 403);
   if (!store.enabled()) throw new TuyaError('Users need storage. See the README section "Sync and users".', 'no_storage', 503);
   const users = await auth.listUsers();
   const isAdmin = req.user.role === 'admin';
-  const list = () => ({ users: users.map(auth.publicUser) });
+  const list = async () => ({
+    users: users.map(auth.publicUser),
+    invites: await invites.hostInvites(ctx.tenantId()).catch(() => [])
+  });
 
   if (req.method === 'GET') {
     if (!isAdmin) throw new TuyaError('Only admins can do this.', 'forbidden', 403);
@@ -50,6 +57,29 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
   }
 
   if (!isAdmin) throw new TuyaError('Only admins can do this.', 'forbidden', 403);
+
+  if (body.op === 'invite') {
+    // Invite another account to one home here; the host picks member/admin.
+    const homeId = requireId(String(body.homeId || ''), 'home');
+    const { uid } = config();
+    const homes = await call('GET', `/v1.0/users/${encodeURIComponent(uid)}/homes`);
+    const home = (Array.isArray(homes) ? homes : []).find((h) => String(h.home_id) === homeId);
+    if (!home) throw bad('That home doesn\'t exist in this household.');
+    const tenant = ctx.current().tenant;
+    const inv = await invites.createInvite(req, {
+      hostTenantId: ctx.tenantId(),
+      hostName: (tenant && (tenant.name || tenant.email)) || process.env.OWNER_NAME || 'Owner',
+      hostEmail: tenant ? tenant.email : null,
+      homeId, homeName: home.name || 'Home', email: body.email, role: body.role
+    });
+    await activity.log(req, { kind: 'people', homeId, text: 'invited ' + inv.email + ' to ' + activity.clean(home.name, 30) + ' as ' + (inv.role === 'admin' ? 'an admin' : 'a member') });
+    return list();
+  }
+  if (body.op === 'invite-revoke') {
+    const inv = await invites.revokeInvite(ctx.tenantId(), String(body.id || ''));
+    await activity.log(req, { kind: 'people', homeId: inv.homeId, text: 'removed ' + inv.email + ' from ' + activity.clean(inv.homeName, 30) });
+    return list();
+  }
 
   if (body.op === 'create') {
     const name = typeof body.name === 'string' ? body.name.trim() : '';

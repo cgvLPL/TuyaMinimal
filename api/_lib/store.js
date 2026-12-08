@@ -18,7 +18,7 @@ let backend = null; // tests inject an in-memory backend; production uses Neon b
 const enabled = () => !!backend || !!url();
 
 // Keys that must never be tenant-prefixed.
-const GLOBAL = /^(tenant:|tenantemail:|tenants:|sess:|fail:|rl:|verify:|reset:)/;
+const GLOBAL = /^(tenant:|tenantemail:|tenants:|sess:|fail:|rl:|verify:|reset:|invite:)/;
 function scoped(key) { return GLOBAL.test(key) ? key : ctx.prefix() + key; }
 
 let sqlFn = null, ready = null;

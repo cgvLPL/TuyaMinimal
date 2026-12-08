@@ -5,7 +5,9 @@ const { cached, SLOW } = require('./cache');
 
 const IR_HUBS = ['wnykq', 'hwktwkq'];
 
-function restricted(user) { return !!user && user.role !== 'admin' && Array.isArray(user.homes); }
+// Guests (invited from another household) stay restricted to their granted
+// home(s) even when the host made them an admin of that home.
+function restricted(user) { return !!user && Array.isArray(user.homes) && (user.role !== 'admin' || user.guest); }
 function homeAllowed(user, homeId) { return !restricted(user) || user.homes.includes(String(homeId)); }
 function requireHome(user, homeId) {
   if (!homeAllowed(user, homeId)) throw new TuyaError('You don\'t have access to this home.', 'forbidden', 403);

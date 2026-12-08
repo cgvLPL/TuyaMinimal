@@ -10,7 +10,7 @@ module.exports = handler(['GET'], async (req) => {
   const homeId = requireId(String(q.homeId || ''), 'home');
   access.requireHome(req.user, homeId);
   const before = Number(q.before) || 0;
-  const rows = await store.listActivity({ homeId, includeGlobal: req.user.role === 'admin', before: before || undefined, limit: 50 });
+  const rows = await store.listActivity({ homeId, includeGlobal: req.user.role === 'admin' && !req.user.guest, before: before || undefined, limit: 50 });
   return {
     entries: rows.map((r) => ({ id: r.id, at: Number(r.at), who: r.user_name || 'Someone', kind: r.kind, text: r.text, home: !!r.home_id })),
     more: rows.length === 50

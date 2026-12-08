@@ -30,6 +30,9 @@ async function deviceAssignments() {
 }
 
 module.exports = handler(['GET', 'POST'], async (req, body) => {
+  // Guests use the host's assigned eWeLink devices via state/command, but
+  // never see or change the host's eWeLink link or full device list.
+  if (req.user && req.user.guest) throw new TuyaError('Guests can\'t manage eWeLink in a shared home.', 'forbidden', 403);
   if (req.method === 'GET') {
     const tenant = ctx.current().tenant;
     if (!ctx.isOwnerTenant()) {

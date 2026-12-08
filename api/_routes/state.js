@@ -378,6 +378,22 @@ module.exports = handler(['GET'], async (req) => {
     } catch (e) { warnings.push('eWeLink: ' + (e.message || 'could not load devices')); }
   }
 
+  // A guest only receives settings for their granted home(s) — never the
+  // host household's other homes, scenes or eWeLink assignments.
+  if (settings && req.user && req.user.guest) {
+    const keep = {};
+    for (const k of ['order', 'hidden', 'shown', 'split', 'hiddenChannels', 'floors', 'ewelinkHomes', 'appScenes', 'appAutos']) {
+      keep[k] = {};
+      for (const h of req.user.homes || []) {
+        if (settings[k] && settings[k][h] !== undefined) keep[k][h] = settings[k][h];
+      }
+    }
+    settings = Object.assign({}, keep, {
+      icons: settings.icons || {}, channelIcons: settings.channelIcons || {},
+      ewelinkRooms: settings.ewelinkRooms || {}
+    });
+  }
+
   await flushPersisted();
   return {
     me: req.user,

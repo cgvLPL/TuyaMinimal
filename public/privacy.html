@@ -13,6 +13,7 @@
 <li>If you link eWeLink, your eWeLink email and your eWeLink password <b>encrypted</b> the same way. It signs in the way the eWeLink app does, only to list and control your eWeLink devices. Unlinking in Me → eWeLink deletes it.</li>
 <li>Your app settings (icons, card order, floors, hidden devices), the people you add to your household, app scenes/automations, and an activity log of who did what (kept 30 days).</li>
 <li>Short-lived caches of your home/room/device names so the app opens fast.</li>
+<li>Home invitations: if you invite another account to a home, the host household sees the invitee's email and name and the role chosen for them; an accepted guest sees that shared home's devices, scenes and activity until the host removes them or they leave. Their own household stays private and untouched.</li>
 </ul>
 <h2>What is not stored</h2>
 <ul>
@@ -20,7 +21,7 @@
 <li>Device local keys, camera video, or your phone's location (distance-from-home is computed on your phone).</li>
 </ul>
 <h2>Who can see your home</h2>
-<p>Only people signed in to your household. Each household's data is isolated on the server. Be aware of the honest limit of this design: because the server must decrypt your Tuya Access Secret (and eWeLink password, if linked) to control your devices, the person operating this server could in principle access them. If that is not acceptable, run your own copy — the project is designed to be self-hosted with your own credentials in environment variables instead.</p>
+<p>Only people signed in to your household, plus guests you explicitly invite to a specific home (they see only that home, at the member/admin power you chose, and never your credentials). Each household's data is isolated on the server. Be aware of the honest limit of this design: because the server must decrypt your Tuya Access Secret (and eWeLink password, if linked) to control your devices, the person operating this server could in principle access them. If that is not acceptable, run your own copy — the project is designed to be self-hosted with your own credentials in environment variables instead.</p>
 <h2>Third parties</h2>
 <p>Requests go to Tuya Cloud (your devices, under your own Tuya project and its free-trial quota), Open-Meteo (weather for your home's location), and — if email is configured — Resend (verification/reset emails). Hosting is Vercel with a Neon database.</p>
 <h2>Deleting your data</h2>
