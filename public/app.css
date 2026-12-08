@@ -240,7 +240,7 @@ h1, h2, h3, p { margin: 0; }
 .gate-mark { align-self: center; width: 76px; height: 76px; }
 .gate-box > .title { text-align: center; font-size: 30px; }
 .gate-box > p { text-align: center; font-size: 15px; line-height: 1.45; margin: 0; }
-.gate .note { font-size: 13px; text-align: center; }
+.gate .note { font-size: 13px; text-align: center; align-self: center; margin: 0 auto; }
 .gate .error { text-align: center; }
 .auth-switch { display: flex; gap: 4px; padding: 4px; border-radius: 999px; background: var(--chip); }
 .auth-switch button {
