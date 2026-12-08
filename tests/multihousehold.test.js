@@ -270,6 +270,34 @@ async function call(route, method, body, key, query, headers) {
   ok(r.status === 200, 'admin guest can edit scenes in granted home');
   r = await call('scene-edit', 'POST', { op: 'create', homeId: 'home-uidA123', name: 'Sneaky', actions: [] }, B, null, guestHdr(idA));
   ok(r.status === 403, 'admin on one home does not leak into member home');
+  // An admin guest's rules may only touch devices in the granted home:
+  // app automations execute commands directly, so aiming one at another
+  // home's device must be refused at save time.
+  await call('settings', 'POST', { ewelinkHomes: { homeId: 'home2-uidA123', ids: ['ew-plug2'] } }, A);
+  const timerCond = [{ entity_type: 6, entity_id: 'timer', display: { time: '07:00', loops: '1111111' } }];
+  r = await call('automation-edit', 'POST', { op: 'create', homeId: 'home2-uidA123', name: 'Cross-home', match_type: 1,
+    conditions: timerCond,
+    actions: [{ action_executor: 'ewIssue', entity_id: 'ew-plug2', executor_property: { switch_1: true } },
+              { action_executor: 'dpIssue', entity_id: 'dev-home-uidA123', executor_property: { switch_1: true } }] },
+    B, null, guestHdr(idA));
+  ok(r.status === 403, 'admin guest automation cannot control another home\'s device');
+  r = await call('automation-edit', 'POST', { op: 'create', homeId: 'home2-uidA123', name: 'Watch other home', match_type: 1,
+    conditions: [{ entity_type: 1, entity_id: 'dev-home-uidA123', display: { code: 'switch_1', operator: '==', value: true } }],
+    actions: [{ action_executor: 'ewIssue', entity_id: 'ew-plug2', executor_property: { switch_1: true } }] },
+    B, null, guestHdr(idA));
+  ok(r.status === 403, 'admin guest automation cannot watch another home\'s device');
+  r = await call('automation-edit', 'POST', { op: 'create', homeId: 'home2-uidA123', name: 'Guest morning', match_type: 1,
+    conditions: timerCond,
+    actions: [{ action_executor: 'ewIssue', entity_id: 'ew-plug2', executor_property: { switch_1: true } }] },
+    B, null, guestHdr(idA));
+  ok(r.status === 200, 'admin guest automation on this home\'s eWeLink device works');
+  r = await call('scene-edit', 'POST', { op: 'create', homeId: 'home2-uidA123', name: 'Cross ew',
+    actions: [{ action_executor: 'ewIssue', entity_id: 'ew-elsewhere', executor_property: { switch_1: true } }] },
+    B, null, guestHdr(idA));
+  ok(r.status === 403, 'admin guest scene cannot use an eWeLink device assigned elsewhere');
+  r = await call('room-move', 'POST', { deviceId: 'dev-home2-uidA123', homeId: 'home-owneruid123', roomId: '1' },
+    B, null, guestHdr(idA));
+  ok(r.status === 403, 'guest cannot move a device into a home they have no grant for');
   // Owner household as host.
   r = await call('users', 'POST', { op: 'invite', email: 'b@example.com', homeId: 'home-owneruid123', role: 'member' }, O);
   ok(r.status === 200 && r.body.invites.length === 1, 'owner household can invite');

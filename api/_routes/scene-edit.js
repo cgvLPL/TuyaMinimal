@@ -59,6 +59,10 @@ module.exports = handler(['POST'], async (req, body) => {
   const background = typeof body.background === 'string' && /^https:\/\/[^\s"]{1,300}$/.test(body.background)
     ? body.background : DEFAULT_BACKGROUND;
   const actions = cleanActions(body.actions);
+  // Restricted editors (admin guests) can only control devices in this home.
+  await access.requireDevicesInHome(req.user, homeId, actions
+    .filter((a) => ['dpIssue', 'device_issue', 'ewIssue', 'irIssue', 'irIssueVii', 'toggle', 'dpStep'].includes(a.action_executor))
+    .map((a) => a.entity_id));
   const { tuya, ew } = splitEw(actions);
   // A wait on its own isn't a Tuya action a scene can be built from: scenes with
   // no Tuya device actions are app scenes (and waits there are rejected below).
