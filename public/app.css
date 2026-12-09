@@ -1404,6 +1404,8 @@ html[data-bg="dusk"]::before     { background-image: url("/backgrounds/dusk.jpg"
 html[data-bg="dusk"]             { --dim: 0.3; }
 html[data-bg="photo"]::before    { background-image: var(--kbg-img); }
 html[data-bg="photo"]            { --dim: 0.35; }
+html[data-bg="custom"]::before   { background-image: var(--kbg-img); }
+html[data-bg="custom"]           { --dim: 0.35; }
 /* Text sitting straight on a photo gets a soft shadow for legibility */
 html[data-bg] .hello, html[data-bg] .section-head h2, html[data-bg] .section-title, html[data-bg] .detail-head,
 html[data-bg] .act-day, html[data-bg] .room-name, html[data-bg] .cl-version, html[data-bg] .head .title, html[data-bg] .note {
@@ -3608,6 +3610,10 @@ html[data-bg] { background-color: #000000; }
   html[data-bg="mist"]:not(.lock-scroll) body::before { background-image: url("/backgrounds/mist.jpg"); background-size: cover; }
   html[data-bg="halftone"]:not(.lock-scroll) body::before { background-image: url("/backgrounds/halftone.jpg"); background-size: cover; }
   html[data-bg="dusk"]:not(.lock-scroll) body::before { background-image: url("/backgrounds/dusk.jpg"); background-size: cover; }
+  /* 2.94.02: the uploaded photo (and wall-tablet custom) need the scrolling-page layer too —
+     without this they only painted on the locked Devices page. */
+  html[data-bg="photo"]:not(.lock-scroll) body::before { background-image: var(--kbg-img); background-size: cover; }
+  html[data-bg="custom"]:not(.lock-scroll) body::before { background-image: var(--kbg-img); background-size: cover; }
 }
 @media (min-width: 900px) {
   .main.devices-view { height: auto; }

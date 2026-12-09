@@ -2,6 +2,10 @@
 
 Newest first. The same list is in the app under **Me → About → Version**.
 
+## 2.94.02
+
+- Fix: custom photo background only showed on the main (Devices) screen. In standalone mode, scrolling pages (Scenes, Me, …) paint the wallpaper on `body::before` (2.93.17) with per-preset rules; the uploaded photo (`data-bg="photo"`) had no rule there, so it fell back to black off the locked Devices page. Added `photo`/`custom` rules using `var(--kbg-img)` to the scrolling-page layer, plus the missing `html[data-bg="custom"]::before`/dim rules for the wall-tablet custom wallpaper.
+
 ## 2.94.01
 
 - Custom background photo: Me → Appearance → Background gains "Your photo" — pick any image from the device; it is downscaled/compressed client-side (longest side ≤2048 px, JPEG, same shrink ladder as the wall-tablet wallpaper) and stored device-locally in localStorage (`bgImg`, separate from the wall tablet's `kBgImg`), never in household settings. Applied with the photo-background treatment (dark palette, 35% dimming layer, top-edge theme colour). Selecting a preset replaces it, re-upload replaces the photo, Remove photo deletes it; storage-full shows a toast.
