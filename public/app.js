@@ -7363,13 +7363,24 @@ function kClockPicker() {
   // the widget whenever the sign-up form is on screen without one — after a
   // failed submit especially, or every retry is rejected for a missing token.
   let turnstileRetry = null;
+  let turnstileToken = '';
   function ensureTurnstile(n) {
     if (S.gate !== 'login' || S.authMode !== 'signup' || S.accountBusy) return;
     if (!S.accountCfg || !S.accountCfg.turnstileSiteKey) return;
     const box = document.querySelector('.cf-turnstile');
-    if (!box || box.children.length) return;
+    // A redraw can leave the hidden response input behind with no iframe —
+    // that husk must not count as a live widget (it never produces a token).
+    if (!box || box.querySelector('iframe')) return;
     if (window.turnstile) {
-      try { window.turnstile.render(box, { sitekey: S.accountCfg.turnstileSiteKey }); } catch (e) { /* already rendered */ }
+      box.innerHTML = '';
+      try {
+        window.turnstile.render(box, {
+          sitekey: S.accountCfg.turnstileSiteKey,
+          callback: (t) => { turnstileToken = t || ''; },
+          'expired-callback': () => { turnstileToken = ''; },
+          'error-callback': () => { turnstileToken = ''; },
+        });
+      } catch (e) { /* already rendered */ }
       return;
     }
     if ((n == null ? 10 : n) > 0 && !turnstileRetry) {
@@ -8535,14 +8546,14 @@ function kClockPicker() {
       e.preventDefault();
       const f = form.elements;
       if (form.dataset.act === 'signup' && S.accountCfg && S.accountCfg.turnstileSiteKey &&
-          !(f['cf-turnstile-response'] && f['cf-turnstile-response'].value)) {
+          !turnstileToken && !(f['cf-turnstile-response'] && f['cf-turnstile-response'].value)) {
         S.gateError = 'Tap “Verify you are human” and wait for the green check, then create your household.';
         render(); return;
       }
       S.accountBusy = true; S.gateError = form.dataset.act === 'signup' ? 'Creating your household…' : 'Working…'; render();
       try {
         if (form.dataset.act === 'signup') {
-          const turnstile = f['cf-turnstile-response'] ? f['cf-turnstile-response'].value : undefined;
+          const turnstile = turnstileToken || (f['cf-turnstile-response'] ? f['cf-turnstile-response'].value : undefined);
           const res = await fetch('/api/router?r=account', { method: 'POST', headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ op: 'signup', name: f.name.value.trim(), email: f.email.value.trim(), password: f.pw.value, turnstileToken: turnstile }) });
           const j = await res.json().catch(() => ({}));
