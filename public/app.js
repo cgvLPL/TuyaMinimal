@@ -7423,7 +7423,7 @@ function kClockPicker() {
     return '<div class="field"><label for="su-client">Access ID / Client ID</label>' +
       '<input id="su-client" name="clientId" autocomplete="off" required data-key="su-client" value="' + esc(t.clientId || '') + '"></div>' +
       '<div class="field"><label for="su-secret">Access Secret</label>' +
-      '<input id="su-secret" name="secret" type="password" autocomplete="off" required data-key="su-secret" placeholder="' + (t.secretSet ? 'Saved — enter again to change' : '') + '"></div>' +
+      '<input id="su-secret" name="secret" type="password" autocomplete="off" required maxlength="32" data-key="su-secret" placeholder="' + (t.secretSet ? 'Saved — enter again to change' : '') + '"></div>' +
       '<div class="field"><label for="su-uid">UID (linked app account)</label>' +
       '<input id="su-uid" name="uid" autocomplete="off" required data-key="su-uid" value="' + esc(t.uid || '') + '"></div>' +
       '<div class="field"><label for="su-region">Data center region</label><select id="su-region" name="region" data-key="su-region">' +
