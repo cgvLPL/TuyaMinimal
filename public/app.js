@@ -4,6 +4,7 @@
 
   // Shown in Me > About > Version, newest first. Add an entry with every release.
   const CHANGELOG = [
+    {"v": "2.95.01", "items": ["eWeLink and Tapo now live together under Me > Other Services, so the Me page stays tidy as more services join."]},
     {"v": "2.95.00", "items": ["Tapo support: link your TP-Link account in Me > Tapo — the sign-in is tested before saving, the password is stored encrypted, and unlinking deletes it. Tapo plugs and bulbs show in the home you assign them to, with brightness, colour and energy where the device supports it, and they work in scenes and automations. Cameras aren't supported yet."]},
     {"v": "2.94.02", "items": ["Your uploaded background photo now shows on every page — Scenes, Me and the other scrolling pages too, not just the main screen."]},
     {"v": "2.94.01", "items": ["Your own background photo: Me > Appearance > Background now has Your photo — pick any picture from this device and it becomes the app background, dimmed like the built-in photos so text stays readable. It is kept only on this device; choose another photo or remove it anytime in the same picker."]},
@@ -1294,7 +1295,7 @@
     if (h === 'scenes' || h === 'me') return { view: h };
     return { view: 'devices' };
   }
-  const ME_PAGES = ['people', 'appearance', 'settings', 'about', 'attention', 'floors', 'ewelink', 'tapo', 'account', 'admin'];
+  const ME_PAGES = ['people', 'appearance', 'settings', 'about', 'attention', 'floors', 'services', 'ewelink', 'tapo', 'account', 'admin'];
   function inEditor() { const v = route().view; return v === 'scene-edit' || v === 'auto-edit'; }
   function go(hash) {
     if (location.hash === '#' + hash) render(); else location.hash = hash;
@@ -6937,7 +6938,7 @@ function kClockPicker() {
   }
   function ewelinkView() {
     const data = S.data;
-    let html = subHead('Me', 'eWeLink', 'me', 'ewelink-back');
+    let html = subHead('Other Services', 'eWeLink', 'services', 'ewelink-back');
     if (!S.ewelink || S.ewelink === 'loading') {
       if (S.ewelink !== 'loading') loadEwelink();
       return html + loadingView();
@@ -7016,7 +7017,7 @@ function kClockPicker() {
   }
   function tapoView() {
     const data = S.data;
-    let html = subHead('Me', 'Tapo', 'me', 'tapo-back');
+    let html = subHead('Other Services', 'Tapo', 'services', 'tapo-back');
     if (!S.tapo || S.tapo === 'loading') {
       if (S.tapo !== 'loading') loadTapo();
       return html + loadingView();
@@ -7060,6 +7061,32 @@ function kClockPicker() {
     return html;
   }
 
+  // ---------- Other Services ----------
+  // eWeLink + Tapo grouped under one Me row; each keeps its own page.
+  const svcState = (st) => st && st !== 'loading' ? (st.linked ? (st.email || 'Linked') : 'Not linked') : '';
+  function servicesSubtitle() {
+    const linked = [];
+    if (S.ewelink && S.ewelink !== 'loading' && S.ewelink.linked) linked.push('eWeLink');
+    if (S.tapo && S.tapo !== 'loading' && S.tapo.linked) linked.push('Tapo');
+    if (linked.length) return linked.join(' \u00b7 ');
+    const known = S.ewelink && S.ewelink !== 'loading' && S.tapo && S.tapo !== 'loading';
+    return known ? 'None linked' : '';
+  }
+  function loadServices() {
+    if (!S.ewelink) loadEwelink();
+    if (!S.tapo) loadTapo();
+  }
+  function servicesView() {
+    loadServices();
+    let html = subHead('Me', 'Other Services', 'me', 'services-back');
+    html += '<div class="list">' +
+      chevRow('tab', 'ewelink', 'ewelink-open', 'eWeLink', svcState(S.ewelink)) +
+      chevRow('tab', 'tapo', 'tapo-open', 'Tapo', svcState(S.tapo)) +
+      '</div>';
+    html += noteBelow('Link another service and its devices show in the home you assign them to, alongside your Tuya devices.');
+    return html;
+  }
+
   function meView() {
     const data = S.data;
     const live = S.mode === 'live';
@@ -7086,8 +7113,8 @@ function kClockPicker() {
       html += chevRow('tab', 'people', 'people-open', 'People', n ? n + (n === 1 ? ' person' : ' people') : '');
     }
     html += chevRow('tab', 'icons', 'icons-open', 'Device icons', '');
-    html += chevRow('tab', 'ewelink', 'ewelink-open', 'eWeLink', S.ewelink && S.ewelink !== 'loading' ? (S.ewelink.linked ? 'Linked' : 'Not linked') : '');
-    html += chevRow('tab', 'tapo', 'tapo-open', 'Tapo', S.tapo && S.tapo !== 'loading' ? (S.tapo.linked ? 'Linked' : 'Not linked') : '');
+    loadServices();
+    html += chevRow('tab', 'services', 'services-open', 'Other Services', servicesSubtitle());
     if (isOperator()) {
       html += chevRow('tab', 'admin', 'admin-open', 'Admin',
         S.adminSignupPaused ? 'Sign-ups paused'
@@ -7662,7 +7689,7 @@ function kClockPicker() {
 
   // Gentle page transitions: deeper screens slide in from the right, going back slides from the left,
   // switching tabs fades. Skipped after a swipe-back (it already animated) and for reduced motion.
-  const DEPTH = { devices: 1, scenes: 1, me: 1, device: 2, 'scene-edit': 2, 'auto-edit': 2, icons: 2, changelog: 3, activity: 2, backgrounds: 3, history: 2, people: 2, appearance: 2, settings: 2, about: 2, attention: 2, kiosk: 2, account: 2, admin: 2 };
+  const DEPTH = { devices: 1, scenes: 1, me: 1, device: 2, 'scene-edit': 2, 'auto-edit': 2, icons: 2, changelog: 3, activity: 2, backgrounds: 3, history: 2, people: 2, appearance: 2, settings: 2, about: 2, attention: 2, kiosk: 2, account: 2, admin: 2, services: 2, ewelink: 3, tapo: 3 };
   let skipAnim = false;
   function animateRoute(from, to, isWide) {
     if (skipAnim) { skipAnim = false; return; }
@@ -7816,6 +7843,8 @@ function kClockPicker() {
       mainHtml = settingsView();
     } else if (r.view === 'floors') {
       mainHtml = floorsView();
+    } else if (r.view === 'services') {
+      mainHtml = servicesView();
     } else if (r.view === 'ewelink') {
       mainHtml = ewelinkView();
     } else if (r.view === 'tapo') {
