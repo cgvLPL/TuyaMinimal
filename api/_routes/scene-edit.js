@@ -13,6 +13,7 @@ const { handler, requireId } = require('../_lib/http');
 const { DEFAULT_BACKGROUND, cleanActions, bad, withIrFallback, splitEw } = require('../_lib/rules');
 const activity = require('../_lib/activity');
 const store = require('../_lib/store');
+const access = require('../_lib/access');
 
 const appId = () => 'app-' + ('00000000' + Math.random().toString(36).slice(2)).slice(-8);
 
@@ -30,6 +31,7 @@ const noWaits = (actions) => {
 
 module.exports = handler(['POST'], async (req, body) => {
   const homeId = requireId(String(body.homeId || ''), 'home');
+  access.requireHome(req.user, homeId);
   if (body.op === 'delete') {
     const sceneId = requireId(String(body.sceneId || ''), 'scene');
     if (sceneId.startsWith('app-')) {
@@ -57,6 +59,10 @@ module.exports = handler(['POST'], async (req, body) => {
   const background = typeof body.background === 'string' && /^https:\/\/[^\s"]{1,300}$/.test(body.background)
     ? body.background : DEFAULT_BACKGROUND;
   const actions = cleanActions(body.actions);
+  // Restricted editors (admin guests) can only control devices in this home.
+  await access.requireDevicesInHome(req.user, homeId, actions
+    .filter((a) => ['dpIssue', 'device_issue', 'ewIssue', 'irIssue', 'irIssueVii', 'toggle', 'dpStep'].includes(a.action_executor))
+    .map((a) => a.entity_id));
   const { tuya, ew } = splitEw(actions);
   // A wait on its own isn't a Tuya action a scene can be built from: scenes with
   // no Tuya device actions are app scenes (and waits there are rejected below).

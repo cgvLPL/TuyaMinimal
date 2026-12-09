@@ -22,6 +22,7 @@ module.exports = handler(['POST'], async (req, body) => {
   const roomId = typeof body.roomId === 'string' && /^\d{1,20}$/.test(body.roomId) ? body.roomId : null;
   const fromRoomId = typeof body.fromRoomId === 'string' && /^\d{1,20}$/.test(body.fromRoomId) ? body.fromRoomId : null;
   if (!homeId) throw new TuyaError('Invalid home.', 'bad_request', 400);
+  access.requireHome(req.user, homeId);
   if (!roomId) throw new TuyaError('Invalid room.', 'bad_request', 400);
   // eWeLink devices (2.93.24) don't exist in Tuya, so a room move can't go through
   // Tuya's room API (it answered "permission deny"). Instead the chosen room is

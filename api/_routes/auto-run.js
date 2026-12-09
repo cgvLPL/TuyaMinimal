@@ -143,7 +143,7 @@ function wxPick(s, disp) {
   return s[code];
 }
 
-async function run() {
+async function runHousehold() {
   const now = Date.now();
   const meta = await store.getJSON('auto:meta', {});
   meta.fired = meta.fired || {};
@@ -399,13 +399,46 @@ async function run() {
   return { ok: true, fired: firedNames };
 }
 
+// Multi-household (2.94.00): run the owner household, then each public
+// household that finished setup, each in its own tenant context (own Tuya
+// credentials, settings and auto:* state keys). One household's failure is
+// logged and never stalls the rest. Households with no app automations
+// return idle/skipped quickly, so the loop stays cheap.
+async function runAll() {
+  const ctx = require('../_lib/context');
+  const tenants = require('../_lib/tenants');
+  const auth = require('../_lib/auth');
+  const results = {};
+  try {
+    results.owner = await ctx.run({ tenantId: 'owner', tuyaCfg: null, tenant: null }, runHousehold);
+  } catch (e) {
+    console.error('auto-run owner:', e && e.message);
+    results.owner = { ok: false, error: (e && e.message) || 'failed' };
+  }
+  let ids = [];
+  try { ids = await tenants.listTenantIds(); } catch (e) { /* no database: owner only */ }
+  for (const id of ids) {
+    try {
+      const tenant = await tenants.getTenant(id);
+      if (!tenant || tenant.disabled || !tenant.tuya) continue;
+      results[id] = await ctx.run(auth.tenantContext(tenant), runHousehold);
+    } catch (e) {
+      console.error('auto-run tenant ' + id + ':', e && e.message);
+      results[id] = { ok: false, error: (e && e.message) || 'failed' };
+    }
+  }
+  const fired = [];
+  for (const r of Object.values(results)) if (r && Array.isArray(r.fired)) fired.push(...r.fired);
+  return { ok: true, fired, households: Object.keys(results).length, results };
+}
+
 module.exports = handler(['POST'], async (req) => {
   if (!process.env.AUTO_RUN_SECRET) throw new TuyaError('Automation runner is not configured.', 'not_configured', 503);
   if (!secretOk(req.headers && req.headers['x-auto-secret'], process.env.AUTO_RUN_SECRET)) {
     throw new TuyaError('Unauthorized.', 'unauthorized', 401);
   }
   try {
-    return await run();
+    return await runAll();
   } catch (e) {
     console.error('auto-run:', e && e.message);
     return { ok: false, error: (e && e.message) || 'auto-run failed' };

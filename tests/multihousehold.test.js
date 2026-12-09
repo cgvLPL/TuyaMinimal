@@ -1,0 +1,431 @@
+// Multi-household isolation tests (2.94.00). Plain node, no deps:
+//   node tests/multihousehold.test.js
+// In-memory fake store + stubbed Tuya fetch. Proves two public households and
+// the owner household cannot see each other's settings/users/activity/cache/
+// automation state/config, secrets are encrypted at rest, and deletion wipes.
+'use strict';
+const assert = require('assert');
+const crypto = require('crypto');
+
+process.env.APP_PASSWORD = 'owner-password-123';
+process.env.TUYA_CLIENT_ID = 'ownerclientid123';
+process.env.TUYA_CLIENT_SECRET = 'owner-secret-123';
+process.env.TUYA_UID = 'owneruid123';
+process.env.TUYA_REGION = 'sg';
+process.env.TENANT_SECRET_KEY = crypto.randomBytes(32).toString('base64');
+delete process.env.RESEND_API_KEY; delete process.env.EMAIL_FROM;
+delete process.env.TURNSTILE_SECRET_KEY;
+
+// ---- fake store backend (same interface as the Neon backend) ----
+const kv = new Map();       // key -> { value, expires }
+const activityRows = [];
+const backend = {
+  async getJSON(key, fallback) {
+    const e = kv.get(key);
+    if (!e || (e.expires && e.expires <= Date.now())) return fallback;
+    return JSON.parse(JSON.stringify(e.value));
+  },
+  async setJSON(key, value, ttl) {
+    kv.set(key, { value: JSON.parse(JSON.stringify(value)), expires: ttl ? Date.now() + ttl * 1000 : null });
+  },
+  async del(key) { kv.delete(key); },
+  async count(key) { const e = kv.get(key); return e && (!e.expires || e.expires > Date.now()) ? Number(e.value) || 0 : 0; },
+  async incr(key, ttl) {
+    const now = Date.now(); const e = kv.get(key);
+    const v = (!e || (e.expires && e.expires <= now)) ? 1 : (Number(e.value) || 0) + 1;
+    kv.set(key, { value: String(v), expires: now + ttl * 1000 });
+    return v;
+  },
+  async addActivity(e) { activityRows.push(Object.assign({ id: 'a' + activityRows.length, at: Date.now() }, e)); },
+  async listActivity({ homeId, includeGlobal, before, limit, tenantId }) {
+    const owner = !tenantId || tenantId === 'owner';
+    return activityRows
+      .filter((r) => owner ? (!r.tenantId || r.tenantId === 'owner') : r.tenantId === tenantId)
+      .filter((r) => r.homeId === homeId || (includeGlobal && !r.homeId))
+      .filter((r) => r.at < (before || Date.now() + 1))
+      .sort((a, b) => b.at - a.at).slice(0, limit || 50)
+      .map((r) => ({ id: r.id, at: r.at, user_name: r.userName, home_id: r.homeId, kind: r.kind, text: r.text }));
+  },
+  async deletePrefix(prefix) { for (const k of Array.from(kv.keys())) if (k.startsWith(prefix)) kv.delete(k); },
+  async listPrefix(prefix) {
+    return Array.from(kv.entries())
+      .filter(([k, e]) => k.startsWith(prefix) && (!e.expires || e.expires > Date.now()))
+      .map(([key, e]) => ({ key, value: JSON.parse(JSON.stringify(e.value)) }));
+  },
+  async deleteActivityTenant(tenantId) {
+    for (let i = activityRows.length - 1; i >= 0; i--) if (activityRows[i].tenantId === tenantId) activityRows.splice(i, 1);
+  }
+};
+require('../api/_lib/store')._setBackendForTests(backend);
+
+// ---- stubbed Tuya fetch: token per client_id, homes per uid ----
+const tuyaCalls = [];
+global.fetch = async (url, opts) => {
+  const u = new URL(url);
+  if (u.host.includes('coolkit')) {
+    // eWeLink stub: login keyed by email, one family, one thing per account.
+    let data = {};
+    if (u.pathname === '/v2/user/login') {
+      const creds = JSON.parse(opts.body);
+      if (creds.password === 'wrong') return { ok: true, status: 200, json: async () => ({ error: 10014, msg: 'account or password error' }) };
+      data = { at: 'at-' + creds.email, rt: 'rt', region: 'as', user: { apikey: 'key-' + creds.email } };
+    } else if (u.pathname === '/v2/family') data = { familyList: [{ id: 'fam1', name: 'EW Home', roomList: [] }] };
+    else if (u.pathname === '/v2/device/thing') {
+      const who = (opts.headers.Authorization || '').replace('Bearer at-', '');
+      data = { total: 1, thingList: [{ itemType: 1, itemData: { deviceid: 'dev-' + who, apikey: 'k', name: 'Plug ' + who, online: true, params: { switch: 'on' }, family: {} } }] };
+    }
+    return { ok: true, status: 200, json: async () => ({ error: 0, data }) };
+  }
+  const clientId = opts.headers.client_id;
+  tuyaCalls.push({ host: u.host, path: u.pathname, clientId });
+  let result;
+  if (u.pathname === '/v1.0/token') result = { access_token: 'tok-' + clientId, expire_time: 3600 };
+  else if (/^\/v1\.0\/users\/[^/]+\/homes$/.test(u.pathname)) {
+    const uid = u.pathname.split('/')[3];
+    result = [{ home_id: 'home-' + uid, name: 'Home of ' + uid }];
+    if (uid === 'uidA123') result.push({ home_id: 'home2-uidA123', name: 'Second home of A' });
+  } else if (/^\/v1\.0\/users\/[^/]+\/devices$/.test(u.pathname)) result = [];
+  else if (/^\/v1\.0\/homes\/[^/]+\/devices$/.test(u.pathname)) result = [{ id: 'dev-' + u.pathname.split('/')[3] }];
+  else if (/^\/v1\.0\/homes\/[^/]+\/scenes$/.test(u.pathname) && opts.method === 'POST') result = 'scene-new';
+  else if (/^\/v1\.0\/homes\/[^/]+\/(rooms|scenes|automations)$/.test(u.pathname)) result = [];
+  else result = {};
+  return { ok: true, status: 200, json: async () => ({ success: true, result }) };
+};
+
+const router = require('../api/router');
+const ctx = require('../api/_lib/context');
+const store = require('../api/_lib/store');
+const cache = require('../api/_lib/cache');
+const secrets = require('../api/_lib/secrets');
+
+let passed = 0;
+function ok(cond, label) { assert(cond, label); passed++; console.log('  ok - ' + label); }
+async function call(route, method, body, key, query, headers) {
+  const req = {
+    method, query: Object.assign({ r: route }, query || {}),
+    headers: Object.assign({ 'x-forwarded-for': '203.0.113.7' }, key ? { 'x-app-key': key } : {}, headers || {}),
+    body: body || {}, socket: {}
+  };
+  let status = 0, payload = null;
+  const res = {
+    setHeader() {}, set statusCode(v) { status = v; }, get statusCode() { return status; },
+    end(text) { payload = JSON.parse(text); }
+  };
+  await router(req, res);
+  return { status, body: payload };
+}
+
+(async () => {
+  console.log('signup validation');
+  let r = await call('account', 'POST', { op: 'signup', email: 'not-an-email', password: 'long-enough-1' });
+  ok(r.status === 400, 'bad email rejected');
+  r = await call('account', 'POST', { op: 'signup', email: 'a@example.com', password: 'short' });
+  ok(r.status === 400, 'short password rejected');
+
+  console.log('two households sign up + connect Tuya');
+  const a = await call('account', 'POST', { op: 'signup', email: 'A@Example.com', name: 'Alice', password: 'alice-password-1' });
+  ok(a.status === 200 && a.body.token && a.body.account.needsSetup, 'household A created, needs setup');
+  const b = await call('account', 'POST', { op: 'signup', email: 'b@example.com', name: 'Bob', password: 'bob-password-123' });
+  ok(b.status === 200 && b.body.account.id !== a.body.account.id, 'household B created with different id');
+  r = await call('account', 'POST', { op: 'signup', email: 'a@example.com', password: 'another-password' });
+  ok(r.status === 409, 'duplicate email rejected');
+  const A = a.body.token, B = b.body.token;
+  const idA = a.body.account.id, idB = b.body.account.id;
+
+  // Before setup: app routes refuse, account route works.
+  r = await call('state', 'GET', null, A);
+  ok(r.status === 409 && r.body.code === 'needs_setup', 'state blocked before Tuya setup');
+  r = await call('account', 'GET', null, A);
+  ok(r.status === 200 && r.body.account.email === 'a@example.com', 'account status readable before setup');
+  ok(!JSON.stringify(r.body).includes('secretBox'), 'account status has no secret material');
+
+  const setupA = await call('account', 'POST',
+    { op: 'setup', clientId: 'clientA123456', secret: 'secretAplaintext0123456789abcdef', uid: 'uidA123', region: 'sg' }, A);
+  ok(setupA.status === 200 && setupA.body.homes[0].name === 'Home of uidA123', 'A setup tested live + saved');
+  const setupB = await call('account', 'POST',
+    { op: 'setup', clientId: 'clientB123456', secret: 'secretBplaintext0123456789abcdef', uid: 'uidB123', region: 'eu' }, B);
+  ok(setupB.status === 200, 'B setup saved');
+  ok(!JSON.stringify(setupA.body).includes('secret-A'), 'setup response never returns the secret');
+
+  console.log('secret encryption at rest');
+  const recA = kv.get('tenant:' + idA).value;
+  ok(recA.tuya.secretBox && recA.tuya.secretBox.ct !== 'secretAplaintext0123456789abcdef'
+     && !JSON.stringify(recA).includes('secretAplaintext0123456789abcdef'), 'stored secret is ciphertext, not plaintext');
+  ok(secrets.decrypt(recA.tuya.secretBox) === 'secretAplaintext0123456789abcdef', 'encrypt/decrypt round-trip');
+  const box = secrets.encrypt('hello');
+  ok(box.ct !== 'hello' && secrets.decrypt(box) === 'hello', 'secrets module round-trip');
+
+  console.log('login paths');
+  r = await call('login', 'POST', { email: 'a@example.com', password: 'wrong-password' });
+  ok(r.status === 401, 'A wrong password rejected');
+  const loginA = await call('login', 'POST', { email: 'a@example.com', password: 'alice-password-1' });
+  ok(loginA.status === 200 && loginA.body.account.id === idA, 'A email login works');
+  const owner = await call('login', 'POST', { password: 'owner-password-123' });
+  ok(owner.status === 200 && owner.body.user.owner && !owner.body.account, 'owner APP_PASSWORD login unchanged');
+  const O = owner.body.token;
+
+  console.log('settings isolation');
+  await call('settings', 'POST', { icons: { devA: 'lamp' } }, A);
+  await call('settings', 'POST', { icons: { devB: 'plug' } }, B);
+  await call('settings', 'POST', { icons: { devO: 'fan' } }, O);
+  const sA = await call('settings', 'GET', null, A);
+  const sB = await call('settings', 'GET', null, B);
+  const sO = await call('settings', 'GET', null, O);
+  ok(sA.body.icons.devA === 'lamp' && !sA.body.icons.devB && !sA.body.icons.devO, 'A sees only A settings');
+  ok(sB.body.icons.devB === 'plug' && !sB.body.icons.devA, 'B sees only B settings');
+  ok(sO.body.icons.devO === 'fan' && !sO.body.icons.devA, 'owner sees only owner settings');
+  ok(kv.has('settings') && kv.has('t:' + idA + ':settings') && kv.has('t:' + idB + ':settings'),
+     'owner key unprefixed, tenant keys t:<id>: prefixed');
+
+  console.log('people isolation');
+  r = await call('users', 'POST', { op: 'create', name: 'Kid A', password: 'kid-a-password', role: 'member' }, A);
+  ok(r.status === 200, 'A adds a person');
+  const usersB = await call('users', 'GET', null, B);
+  ok(usersB.body.users.length === 0, 'B people list is empty');
+  const kidLogin = await call('login', 'POST', { email: 'a@example.com', password: 'kid-a-password' });
+  ok(kidLogin.status === 200 && kidLogin.body.user.name === 'Kid A', 'person signs in with household email + own password');
+  r = await call('login', 'POST', { email: 'b@example.com', password: 'kid-a-password' });
+  ok(r.status === 401, 'same person password does not work in household B');
+  r = await call('account', 'POST', { op: 'setup', clientId: 'clientX123456', secret: 'secretX123450123456789abcdef0123', uid: 'uidX123', region: 'sg' }, kidLogin.body.token);
+  ok(r.status === 403, 'person cannot change household Tuya config');
+
+  console.log('config isolation');
+  const accB = await call('account', 'GET', null, B);
+  ok(accB.body.account.tuya.clientId === 'clientB123456', 'B session reads only B config');
+  ok(!JSON.stringify(accB.body).includes('clientA'), 'B account view contains nothing of A');
+
+  console.log('cache + automation-state isolation');
+  await ctx.run({ tenantId: idA }, async () => {
+    await cache.cached('homedevs:home1', 60000, async () => ['A-device']);
+    await store.setJSON('auto:meta', { lastRun: 111 });
+    await store.setJSON('settings', Object.assign({}, await store.getJSON('settings', {}), {}));
+  });
+  await ctx.run({ tenantId: idB }, async () => {
+    const v = await cache.cached('homedevs:home1', 60000, async () => ['B-device']);
+    ok(v[0] === 'B-device', 'same cache key, different household value');
+    const meta = await store.getJSON('auto:meta', {});
+    ok(!meta.lastRun, 'B automation state untouched by A');
+  });
+  await ctx.run({ tenantId: 'owner' }, async () => {
+    const v = await cache.cached('homedevs:home1', 60000, async () => ['owner-device']);
+    ok(v[0] === 'owner-device', 'owner cache separate too');
+  });
+
+  console.log('activity isolation');
+  const actA = await call('activity', 'GET', null, A, { homeId: 'home-uidA123' });
+  const actB = await call('activity', 'GET', null, B, { homeId: 'home-uidA123' });
+  ok(actA.body.entries.some((e) => e.text === 'signed in'), 'A activity has A sign-in');
+  ok(!actB.body.entries.some((e) => e.who === 'Alice'), 'B activity has no A entries');
+
+  console.log('tuya calls carry each household credentials');
+  tuyaCalls.length = 0;
+  await call('status', 'GET', null, A, { ids: '' });
+  await call('status', 'GET', null, B, { ids: '' });
+  const clients = tuyaCalls.filter((c) => c.path.includes('/devices')).map((c) => c.clientId);
+  ok(clients.includes('clientA123456') && clients.includes('clientB123456'), 'status polls signed per household');
+
+
+  console.log('cross-household invitations');
+  const guestHdr = (host) => ({ 'x-home-tenant': host });
+  r = await call('users', 'POST', { op: 'invite', email: 'nobody@example.com', homeId: 'home-uidA123', role: 'member' }, A);
+  ok(r.status === 400 && /sign up first/.test(r.body.error), 'invite to non-existent account rejected');
+  r = await call('users', 'POST', { op: 'invite', email: 'a@example.com', homeId: 'home-uidA123', role: 'member' }, A);
+  ok(r.status === 400, 'cannot invite own household');
+  r = await call('users', 'POST', { op: 'invite', email: 'b@example.com', homeId: 'home-uidA123', role: 'member' }, A);
+  ok(r.status === 200 && r.body.invites.length === 1 && r.body.invites[0].status === 'pending', 'A invites B as member');
+  const invAB = r.body.invites[0].id;
+  r = await call('users', 'POST', { op: 'invite', email: 'b@example.com', homeId: 'home-uidA123', role: 'admin' }, A);
+  ok(r.status === 400, 'duplicate invite rejected');
+  r = await call('account', 'GET', null, B);
+  ok(r.body.invites.length === 1 && r.body.invites[0].homeName === 'Home of uidA123', 'B sees pending invite');
+  r = await call('state', 'GET', null, B, { homeId: 'home-uidB123' });
+  ok(r.status === 200 && r.body.homeId === 'home-uidB123', 'B own home works before accepting');
+  r = await call('account', 'POST', { op: 'invite-accept', id: invAB }, B);
+  ok(r.status === 200 && r.body.account.grants.length === 1 && r.body.account.tuya.clientId === 'clientB123456',
+     'B accepts; grant added, own household untouched');
+  r = await call('state', 'GET', null, B, { homeId: 'home-uidB123' });
+  ok(r.status === 200 && r.body.homes.length === 1 && r.body.homes[0].id === 'home-uidB123' && !r.body.me.guest,
+     'B own home still works after accepting shared home');
+  r = await call('state', 'GET', null, B, { homeId: 'home-uidA123' }, guestHdr(idA));
+  ok(r.status === 200 && r.body.me.guest && r.body.me.role === 'member' && r.body.homes.length === 1
+     && r.body.homes[0].id === 'home-uidA123', 'B guest state lists only the granted home');
+  r = await call('state', 'GET', null, B, { homeId: 'home2-uidA123' }, guestHdr(idA));
+  ok(r.body.homeId === 'home-uidA123' && !r.body.homes.some((h) => h.id === 'home2-uidA123'),
+     'B cannot reach A second home');
+  r = await call('users', 'GET', null, B, null, guestHdr(idA));
+  ok(r.status === 403, 'guest cannot manage People');
+  r = await call('ewelink', 'GET', null, B, null, guestHdr(idA));
+  ok(r.status === 403, 'guest cannot reach host eWeLink link');
+  r = await call('settings', 'POST', { ewelinkHomes: { homeId: 'home-uidA123', ids: [] } }, B, null, guestHdr(idA));
+  ok(r.status === 403, 'guest cannot change ewelinkHomes');
+  r = await call('scene-edit', 'POST', { op: 'create', homeId: 'home-uidA123', name: 'Guest scene', actions: [] }, B, null, guestHdr(idA));
+  ok(r.status === 403, 'member guest cannot edit scenes');
+  // Admin grant on the second home: role is per home.
+  r = await call('users', 'POST', { op: 'invite', email: 'b@example.com', homeId: 'home2-uidA123', role: 'admin' }, A);
+  const invAB2 = r.body.invites.find((i) => i.homeId === 'home2-uidA123').id;
+  await call('account', 'POST', { op: 'invite-accept', id: invAB2 }, B);
+  r = await call('state', 'GET', null, B, { homeId: 'home2-uidA123' }, guestHdr(idA));
+  ok(r.body.me.role === 'admin' && r.body.homes.length === 2, 'admin guest role reflected, both granted homes listed');
+  r = await call('scene-edit', 'POST', { op: 'create', homeId: 'home2-uidA123', name: 'Admin guest scene', actions: [{ action_executor: 'device_issue', entity_id: 'dev-home2-uidA123', executor_property: { switch_1: true } }] }, B, null, guestHdr(idA));
+  ok(r.status === 200, 'admin guest can edit scenes in granted home');
+  r = await call('scene-edit', 'POST', { op: 'create', homeId: 'home-uidA123', name: 'Sneaky', actions: [] }, B, null, guestHdr(idA));
+  ok(r.status === 403, 'admin on one home does not leak into member home');
+  // An admin guest's rules may only touch devices in the granted home:
+  // app automations execute commands directly, so aiming one at another
+  // home's device must be refused at save time.
+  await call('settings', 'POST', { ewelinkHomes: { homeId: 'home2-uidA123', ids: ['ew-plug2'] } }, A);
+  const timerCond = [{ entity_type: 6, entity_id: 'timer', display: { time: '07:00', loops: '1111111' } }];
+  r = await call('automation-edit', 'POST', { op: 'create', homeId: 'home2-uidA123', name: 'Cross-home', match_type: 1,
+    conditions: timerCond,
+    actions: [{ action_executor: 'ewIssue', entity_id: 'ew-plug2', executor_property: { switch_1: true } },
+              { action_executor: 'dpIssue', entity_id: 'dev-home-uidA123', executor_property: { switch_1: true } }] },
+    B, null, guestHdr(idA));
+  ok(r.status === 403, 'admin guest automation cannot control another home\'s device');
+  r = await call('automation-edit', 'POST', { op: 'create', homeId: 'home2-uidA123', name: 'Watch other home', match_type: 1,
+    conditions: [{ entity_type: 1, entity_id: 'dev-home-uidA123', display: { code: 'switch_1', operator: '==', value: true } }],
+    actions: [{ action_executor: 'ewIssue', entity_id: 'ew-plug2', executor_property: { switch_1: true } }] },
+    B, null, guestHdr(idA));
+  ok(r.status === 403, 'admin guest automation cannot watch another home\'s device');
+  r = await call('automation-edit', 'POST', { op: 'create', homeId: 'home2-uidA123', name: 'Guest morning', match_type: 1,
+    conditions: timerCond,
+    actions: [{ action_executor: 'ewIssue', entity_id: 'ew-plug2', executor_property: { switch_1: true } }] },
+    B, null, guestHdr(idA));
+  ok(r.status === 200, 'admin guest automation on this home\'s eWeLink device works');
+  r = await call('scene-edit', 'POST', { op: 'create', homeId: 'home2-uidA123', name: 'Cross ew',
+    actions: [{ action_executor: 'ewIssue', entity_id: 'ew-elsewhere', executor_property: { switch_1: true } }] },
+    B, null, guestHdr(idA));
+  ok(r.status === 403, 'admin guest scene cannot use an eWeLink device assigned elsewhere');
+  r = await call('room-move', 'POST', { deviceId: 'dev-home2-uidA123', homeId: 'home-owneruid123', roomId: '1' },
+    B, null, guestHdr(idA));
+  ok(r.status === 403, 'guest cannot move a device into a home they have no grant for');
+  // Owner household as host.
+  r = await call('users', 'POST', { op: 'invite', email: 'b@example.com', homeId: 'home-owneruid123', role: 'member' }, O);
+  ok(r.status === 200 && r.body.invites.length === 1, 'owner household can invite');
+  const invOB = r.body.invites[0].id;
+  await call('account', 'POST', { op: 'invite-accept', id: invOB }, B);
+  r = await call('state', 'GET', null, B, { homeId: 'home-owneruid123' }, guestHdr('owner'));
+  ok(r.status === 200 && r.body.me.guest && r.body.homes[0].id === 'home-owneruid123', 'guest access to owner home works');
+  r = await call('account', 'GET', null, B);
+  ok(r.body.account.grants.length === 3, 'B holds grants from multiple households at once');
+  // Unconfigured household can accept + use a shared home.
+  const c = await call('account', 'POST', { op: 'signup', email: 'c@example.com', name: 'Carol', password: 'carol-password-1' }, null, null, { 'x-forwarded-for': '203.0.113.99' });
+  const C = c.body.token;
+  r = await call('users', 'POST', { op: 'invite', email: 'c@example.com', homeId: 'home-uidA123', role: 'member' }, A);
+  const invAC = r.body.invites.find((i) => i.email === 'c@example.com').id;
+  await call('account', 'POST', { op: 'invite-accept', id: invAC }, C);
+  r = await call('state', 'GET', null, C, { homeId: 'home-uidA123' }, guestHdr(idA));
+  ok(r.status === 200 && r.body.me.guest, 'unconfigured household can use shared home');
+  r = await call('state', 'GET', null, C);
+  ok(r.status === 409 && r.body.code === 'needs_setup', 'own home still needs setup');
+  // Decline + leave.
+  r = await call('users', 'POST', { op: 'invite', email: 'c@example.com', homeId: 'home2-uidA123', role: 'member' }, A);
+  const invAC2 = r.body.invites.find((i) => i.email === 'c@example.com' && i.homeId === 'home2-uidA123').id;
+  r = await call('account', 'POST', { op: 'invite-decline', id: invAC2 }, C);
+  ok(r.status === 200 && r.body.invites.length === 0, 'decline removes invite');
+  r = await call('account', 'POST', { op: 'invite-leave', id: invAC }, C);
+  ok(r.status === 200 && r.body.account.grants.length === 0, 'guest can leave shared home');
+  r = await call('state', 'GET', null, C, { homeId: 'home-uidA123' }, guestHdr(idA));
+  ok(r.status === 403, 'leaving cuts guest access');
+  // Revoke cuts access.
+  r = await call('users', 'POST', { op: 'invite-revoke', id: invAB }, A);
+  ok(r.status === 200, 'host revokes member grant');
+  r = await call('state', 'GET', null, B, { homeId: 'home-uidA123' }, guestHdr(idA));
+  ok(r.body.homes.length === 1 && r.body.homes[0].id === 'home2-uidA123', 'revoked home gone, other grant remains');
+  await call('users', 'POST', { op: 'invite-revoke', id: invAB2 }, A);
+  r = await call('state', 'GET', null, B, { homeId: 'home2-uidA123' }, guestHdr(idA));
+  ok(r.status === 403, 'revoking last grant cuts access entirely');
+
+  console.log('eWeLink per-household link (unofficial)');
+  r = await call('ewelink', 'GET', null, A);
+  ok(r.status === 200 && r.body.tenant && !r.body.linked, 'A eWeLink unlinked, link form available');
+  r = await call('ewelink', 'POST', { action: 'link', email: 'ew-a@example.com', password: 'wrong', countryCode: '+62' }, A);
+  ok(r.status === 401, 'wrong eWeLink password rejected, nothing saved');
+  ok(!kv.get('tenant:' + idA).value.ewelink, 'failed link stored no credentials');
+  r = await call('ewelink', 'POST', { action: 'link', email: 'ew-a@example.com', password: 'ew-pass-A', countryCode: '+62' }, A);
+  ok(r.status === 200 && r.body.linked, 'A links eWeLink');
+  ok(!JSON.stringify(kv.get('tenant:' + idA).value).includes('ew-pass-A'), 'eWeLink password encrypted at rest');
+  r = await call('ewelink', 'POST', { action: 'devices' }, A);
+  ok(r.body.devices.length === 1 && r.body.devices[0].id === 'ew-dev-ew-a@example.com', 'A sees A eWeLink device');
+  r = await call('ewelink', 'GET', null, B);
+  ok(!r.body.linked, 'B still unlinked (no leak from A)');
+  r = await call('ewelink', 'GET', null, O);
+  ok(!r.body.linked && !r.body.tenant, 'owner unaffected by tenant link');
+  r = await call('ewelink', 'POST', { action: 'unlink' }, A);
+  ok(r.status === 200 && !kv.get('tenant:' + idA).value.ewelink, 'A unlink wipes stored login');
+
+  console.log('owner admin: household list, disable, sign-up pause');
+  r = await call('account', 'POST', { op: 'admin-households' }, A);
+  ok(r.status === 403, 'tenant owner cannot list households');
+  r = await call('account', 'POST', { op: 'admin-disable', id: idB, disabled: true }, A);
+  ok(r.status === 403, 'tenant owner cannot disable another household');
+  r = await call('account', 'POST', { op: 'admin-signup-pause', paused: true }, A);
+  ok(r.status === 403, 'tenant owner cannot pause sign-ups');
+  r = await call('account', 'POST', { op: 'admin-households' }, kidLogin.body.token);
+  ok(r.status === 403, 'household person cannot list households');
+  r = await call('account', 'POST', { op: 'admin-households' }, B, null, guestHdr('owner'));
+  ok(r.status === 403, 'guest in owner home cannot list households');
+  await call('users', 'POST', { op: 'create', name: 'Helper', password: 'helper-password', role: 'admin' }, O);
+  const helperLogin = await call('login', 'POST', { password: 'helper-password' });
+  r = await call('account', 'POST', { op: 'admin-households' }, helperLogin.body.token);
+  ok(r.status === 403, 'owner-household People admin cannot list households');
+  r = await call('account', 'POST', { op: 'admin-households' }, O);
+  const listed = r.body.households;
+  ok(r.status === 200 && r.body.signupPaused === false, 'owner lists households, sign-ups open');
+  const rowA = listed.find((h) => h.id === idA), rowC = listed.find((h) => h.email === 'c@example.com');
+  ok(rowA && rowA.configured && !rowA.disabled && rowA.ewelinkLinked === false, 'list shows A configured, enabled, eWeLink unlinked');
+  ok(rowC && !rowC.configured, 'list shows C not set up');
+  ok(!/secret|hash|clientId|passwordBox/i.test(JSON.stringify(listed)), 'household list carries no secrets');
+  // Pause: new sign-ups refused, existing households unaffected.
+  r = await call('account', 'POST', { op: 'admin-signup-pause', paused: true }, O);
+  ok(r.status === 200 && r.body.signupPaused === true, 'owner pauses sign-ups');
+  r = await call('account', 'POST', { op: 'config' });
+  ok(r.body.signup === true && r.body.signupPaused === true, 'config reports sign-up paused');
+  r = await call('account', 'POST', { op: 'signup', email: 'd@example.com', password: 'dave-password-123' },
+    null, null, { 'x-forwarded-for': '203.0.113.50' });
+  ok(r.status === 403 && r.body.code === 'signup_paused', 'paused sign-up rejected with clear code');
+  r = await call('login', 'POST', { email: 'a@example.com', password: 'alice-password-1' });
+  ok(r.status === 200, 'existing household still signs in while paused');
+  r = await call('account', 'POST', { op: 'admin-signup-pause', paused: false }, O);
+  ok(r.status === 200 && r.body.signupPaused === false, 'owner resumes sign-ups');
+  r = await call('account', 'POST', { op: 'signup', email: 'd@example.com', password: 'dave-password-123' },
+    null, null, { 'x-forwarded-for': '203.0.113.50' });
+  ok(r.status === 200 && r.body.account.email === 'd@example.com', 'sign-up works again after unpause');
+  // Disable C: session + sign-in blocked at once; enable restores sign-in
+  // but not the revoked session.
+  const idC = rowC.id;
+  r = await call('account', 'POST', { op: 'admin-disable', id: idC, disabled: true }, O);
+  ok(r.status === 200 && r.body.household.disabled === true, 'owner disables C');
+  r = await call('account', 'GET', null, C);
+  ok(r.status === 401, 'disabled household session blocked immediately');
+  r = await call('login', 'POST', { email: 'c@example.com', password: 'carol-password-1' });
+  ok(r.status === 401, 'disabled household cannot sign in');
+  r = await call('account', 'GET', null, A);
+  ok(r.status === 200, 'other households unaffected by disable');
+  r = await call('account', 'POST', { op: 'admin-disable', id: 'h_nope', disabled: true }, O);
+  ok(r.status === 404, 'disabling unknown household 404s');
+  r = await call('account', 'POST', { op: 'admin-disable', id: idC, disabled: false }, O);
+  ok(r.status === 200 && r.body.household.disabled === false, 'owner re-enables C');
+  r = await call('login', 'POST', { email: 'c@example.com', password: 'carol-password-1' });
+  ok(r.status === 200, 're-enabled household signs in again');
+  r = await call('account', 'GET', null, C);
+  ok(r.status === 401, 'old session stays revoked after re-enable');
+
+  console.log('delete account wipes the household');
+  r = await call('account', 'POST', { op: 'delete', password: 'wrong-password' }, B);
+  ok(r.status === 400, 'delete needs the account password');
+  r = await call('account', 'POST', { op: 'delete', password: 'bob-password-123' }, B);
+  ok(r.status === 200 && r.body.deleted, 'B deleted');
+  ok(!kv.has('tenant:' + idB), 'tenant record gone');
+  ok(!Array.from(kv.keys()).some((k) => k.startsWith('t:' + idB + ':')), 'all t:<B>: keys gone');
+  ok(!activityRows.some((x) => x.tenantId === idB), 'B activity rows gone');
+  r = await call('account', 'GET', null, B);
+  ok(r.status === 401, 'B session no longer works');
+  r = await call('login', 'POST', { email: 'b@example.com', password: 'bob-password-123' });
+  ok(r.status === 401, 'B cannot sign in after deletion');
+  const stillA = await call('settings', 'GET', null, A);
+  ok(stillA.body.icons.devA === 'lamp', 'A untouched by B deletion');
+  const stillO = await call('settings', 'GET', null, O);
+  ok(stillO.body.icons.devO === 'fan', 'owner untouched by B deletion');
+
+  console.log('\nAll ' + passed + ' checks passed.');
+})().catch((e) => { console.error('\nFAILED:', e.message); process.exit(1); });

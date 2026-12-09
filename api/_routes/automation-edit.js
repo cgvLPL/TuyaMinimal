@@ -123,6 +123,15 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
     conditions: cleanConditions(body.conditions),
     actions: cleanActions(body.actions)
   };
+  // Restricted editors (admin guests) can only watch/control devices that
+  // belong to this home — app automations run commands directly, so a rule
+  // aimed at another home's device would otherwise execute there.
+  await access.requireDevicesInHome(req.user, homeId, [
+    ...payload.conditions.filter((c) => c.entity_type === 1).map((c) => c.entity_id),
+    ...payload.actions
+      .filter((a) => ['dpIssue', 'device_issue', 'ewIssue', 'irIssue', 'irIssueVii', 'toggle', 'dpStep'].includes(a.action_executor))
+      .map((a) => a.entity_id)
+  ]);
   // Automations involving eWeLink devices (2.93.36) can't run on Tuya's cloud:
   // they're stored in settings and evaluated by the auto-run endpoint instead.
   const ewInvolved = payload.conditions.some((c) => String(c.entity_id).startsWith('ew-')) || hasEw(payload.actions);

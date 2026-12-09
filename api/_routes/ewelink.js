@@ -8,6 +8,8 @@ const { handler } = require('../_lib/http');
 const { TuyaError } = require('../_lib/tuya');
 const ew = require('../_lib/ewelink');
 const store = require('../_lib/store');
+const ctx = require('../_lib/context');
+const tenants = require('../_lib/tenants');
 
 const REGIONS = ['as', 'us', 'eu', 'cn'];
 
@@ -28,7 +30,17 @@ async function deviceAssignments() {
 }
 
 module.exports = handler(['GET', 'POST'], async (req, body) => {
+  // Guests use the host's assigned eWeLink devices via state/command, but
+  // never see or change the host's eWeLink link or full device list.
+  if (req.user && req.user.guest) throw new TuyaError('Guests can\'t manage eWeLink in a shared home.', 'forbidden', 403);
   if (req.method === 'GET') {
+    const tenant = ctx.current().tenant;
+    if (!ctx.isOwnerTenant()) {
+      // Public households link their own eWeLink account (unofficial route);
+      // appConfigured just means the link form is available to them.
+      const pub = tenants.publicEwelink(tenant);
+      return { linked: !!pub, appConfigured: true, mode: 'unofficial', email: pub ? pub.email : null, tenant: true };
+    }
     return { linked: await ew.isLinked(), appConfigured: ew.isConfigured(), mode: ew.mode() };
   }
   const action = body && body.action;
@@ -43,6 +55,19 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
     };
   }
   needAdmin(req);
+  if (action === 'link') {
+    // Public household: test the eWeLink login live, then store it encrypted.
+    const tenant = ctx.current().tenant;
+    if (ctx.isOwnerTenant() || !tenant) throw new TuyaError('This server signs in with the eWeLink account set on the server.', 'bad_request', 400);
+    await tenants.rateLimit(req, 'ewelink-link', 10, 3600);
+    const email = tenants.normalizeEmail(body.email);
+    const password = typeof body.password === 'string' ? body.password : '';
+    if (!password || password.length > 128) throw new TuyaError('Enter your eWeLink password.', 'bad_request', 400);
+    const cc = /^\+\d{1,4}$/.test(String(body.countryCode || '')) ? String(body.countryCode) : '+86';
+    await ew.loginWithPassword({ email, password, countryCode: cc });
+    await tenants.setEwelink(tenant, email, password, cc);
+    return { ok: true, linked: true, email };
+  }
   if (action === 'login') {
     if (ew.mode() !== 'unofficial') throw new TuyaError('This server uses the eWeLink sign-in page.', 'bad_request', 400);
     await ew.loginWithPassword();
@@ -57,6 +82,12 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
     return { ok: true, linked: true };
   }
   if (action === 'unlink') {
+    const tenant = ctx.current().tenant;
+    if (!ctx.isOwnerTenant() && tenant) {
+      await tenants.clearEwelink(tenant);
+      await ew.clearToken();
+      return { ok: true };
+    }
     await ew.revoke();
     return { ok: true };
   }

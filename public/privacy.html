@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Home — Privacy policy</title>
+<style>body{font-family:-apple-system,system-ui,sans-serif;max-width:640px;margin:0 auto;padding:32px 20px 64px;line-height:1.6;color:#111}h1{font-size:28px}h2{font-size:18px;margin-top:28px}p,li{color:#333}@media(prefers-color-scheme:dark){body{background:#000;color:#fff}p,li{color:#ccc}}</style>
+</head><body>
+<h1>Privacy policy</h1>
+<p>Home is a free hobby project that lets you control your own Tuya smart-home devices. There are no ads and nothing is sold.</p>
+<h2>What is stored</h2>
+<ul>
+<li>Your account email, name, and a hashed password (never the password itself).</li>
+<li>The Tuya Cloud project credentials you enter in setup — Access ID, UID, region, and your Access Secret <b>encrypted</b> (AES-256-GCM) with a server-side key. The secret is used only to talk to Tuya Cloud on your behalf and is never shown in the app again.</li>
+<li>If you link eWeLink, your eWeLink email and your eWeLink password <b>encrypted</b> the same way. It signs in the way the eWeLink app does, only to list and control your eWeLink devices. Unlinking in Me → eWeLink deletes it.</li>
+<li>Your app settings (icons, card order, floors, hidden devices), the people you add to your household, app scenes/automations, and an activity log of who did what (kept 30 days).</li>
+<li>Short-lived caches of your home/room/device names so the app opens fast.</li>
+<li>Home invitations: if you invite another account to a home, the host household sees the invitee's email and name and the role chosen for them; an accepted guest sees that shared home's devices, scenes and activity until the host removes them or they leave. Their own household stays private and untouched.</li>
+</ul>
+<h2>What is not stored</h2>
+<ul>
+<li>Your Tuya/Smart Life account password — Home never asks for it. You link your account to your own Tuya Cloud project with a QR code in Tuya's own app.</li>
+<li>Device local keys, camera video, or your phone's location (distance-from-home is computed on your phone).</li>
+</ul>
+<h2>Who can see your home</h2>
+<p>Only people signed in to your household, plus guests you explicitly invite to a specific home (they see only that home, at the member/admin power you chose, and never your credentials). Each household's data is isolated on the server. Be aware of the honest limit of this design: because the server must decrypt your Tuya Access Secret (and eWeLink password, if linked) to control your devices, the person operating this server could in principle access them. If that is not acceptable, run your own copy — the project is designed to be self-hosted with your own credentials in environment variables instead.</p>
+<h2>Third parties</h2>
+<p>Requests go to Tuya Cloud (your devices, under your own Tuya project and its free-trial quota), Open-Meteo (weather for your home's location), and — if email is configured — Resend (verification/reset emails). Hosting is Vercel with a Neon database.</p>
+<h2>Deleting your data</h2>
+<p>Me → Account → Delete household removes your account, encrypted secrets, settings, people and activity from this server. Your Tuya account and devices are untouched. You can also revoke access any time by unlinking the app account in your Tuya Cloud project or rotating its Access Secret.</p>
+<h2>Contact</h2>
+<p>Questions or deletion requests you can't do in the app: contact the operator of this deployment.</p>
+</body></html>

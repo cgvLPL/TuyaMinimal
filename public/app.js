@@ -4,6 +4,7 @@
 
   // Shown in Me > About > Version, newest first. Add an entry with every release.
   const CHANGELOG = [
+    {"v": "2.94.00", "items": ["Home now supports many households: anyone can create an account with email and password and control only their own home. The original household keeps working exactly as before.", "New households connect their own Tuya Cloud project in a setup wizard that tests the credentials live before saving; the Access Secret is stored encrypted and never shown again.", "Each household can link its own eWeLink account in Me > eWeLink — the login is tested before saving, the password is stored encrypted, and unlinking deletes it. eWeLink devices show in the home you assign them to and work in scenes and automations.", "Me > Account lets a household change its Tuya connection and password, or delete the household and everything stored for it. Privacy policy and terms pages are linked from sign-up and Account.", "Sign-up has a bot check and rate limits, and new households refresh live updates every 10 seconds by default to save their Tuya API allowance.", "Share a home with another account: in Me > People, invite them by email to one home and choose their power there — member or admin. They keep their own household, accept in Me > Account, and the shared home sits next to their own in the home picker. Remove a guest anytime; guests can leave too."]},
     {"v": "2.93.44", "items": ["Scenes and automations saved before brand minimums existed now respect them too — an old 16° for a Daikin is raised to 18° when it runs, and fixed for good when you open and re-save it."]},
     {"v": "2.93.43", "items": ["Air conditioners now stop at their brand's lowest temperature — for example a Daikin stops at 18° instead of 16°."]},
     {"v": "2.93.42", "items": ["App automations can now use weather conditions — outside temperature, humidity, sky, wind and air quality at your home."]},
@@ -1126,6 +1127,14 @@
     mode: new URLSearchParams(location.search).has('demo') ? 'demo' : (store.get('mode') || 'live'),
     key: store.get('appKey') || '',
     homeId: store.get('homeId') || '',
+    homeTenant: store.get('homeTenant') || '',  // host tenant id when the selected home is shared with this account
+    ownHomes: (() => { try { return JSON.parse(store.get('ownHomes') || '[]') || []; } catch (e) { return []; } })(),
+    ownMe: null,        // signed-in user in their OWN household (S.me is the guest user inside a shared home)
+    accountInvites: null,  // pending invitations for this account
+    invitesHost: null,     // invitations this household sent + its guests
+    inviteForm: { email: '', homeId: '', role: 'member', error: '', busy: false, open: false },
+    inviteRevoke: null, leaveArmed: null,
+    adminHouseholds: null, adminSignupPaused: null, adminArmed: null, adminBusy: false, adminError: '', // owner admin (Me > Admin)
     kRoom: store.get('kRoom') || 'All',
     kFace: /^(clock|weather|mod\d*)$/.test(store.get('kFace') || '') ? store.get('kFace') : 'clock',
     kHomeRoom: store.get('kHomeRoom') || 'All',  // room shown on the Home pages (All = favourites)  // wall tablet face: Clock, Home (favourites) or All controls
@@ -1139,8 +1148,13 @@
     floor: store.get('floor') || 'all',  // floor shown on Home ('all' or a floor id)  // wall tablet mode's room (separate from the Home tab)
     data: null,
     loading: false,
-    gate: null,          // null | 'login' | 'setup'
+    gate: null,          // null | 'login' | 'setup' | 'account-setup'
     gateError: '',
+    authMode: 'login',   // login | signup | reset | reset-token
+    resetToken: '',
+    account: null,       // public household account status (null = owner household)
+    accountCfg: null,    // { signup, signupPaused, emailVerification, turnstileSiteKey }
+    accountBusy: false,
     room: 'All',
     specs: {},           // deviceId -> { codes, writable } | 'loading'
     sceneState: {},      // sceneId -> 'running' | 'done'
@@ -1275,17 +1289,40 @@
     if (h === 'scenes' || h === 'me') return { view: h };
     return { view: 'devices' };
   }
-  const ME_PAGES = ['people', 'appearance', 'settings', 'about', 'attention', 'floors', 'ewelink'];
+  const ME_PAGES = ['people', 'appearance', 'settings', 'about', 'attention', 'floors', 'ewelink', 'account', 'admin'];
   function inEditor() { const v = route().view; return v === 'scene-edit' || v === 'auto-edit'; }
   function go(hash) {
     if (location.hash === '#' + hash) render(); else location.hash = hash;
   }
+
+  // ---------- Shared homes (invitations) ----------
+  // One account keeps its own household AND can be a guest in homes from other
+  // households. Grants come with the account status; selecting a shared home
+  // sends x-home-tenant so the server runs that request as a guest there.
+  const ownTenantId = () => (S.account && S.account.id) || store.get('ownTenantId') ||
+    (S.ownMe && S.ownMe.tenantId) || (S.me && !S.me.guest ? S.me.tenantId : '') || '';
+  const sharedGrants = () => (S.account && Array.isArray(S.account.grants)) ? S.account.grants : [];
+  function allHomes() {
+    const own = (S.data && S.me && !S.me.guest && Array.isArray(S.data.homes)) ? S.data.homes : S.ownHomes;
+    const list = (own || []).map((h) => ({ id: h.id, name: h.name, tenantId: ownTenantId(), shared: false }));
+    for (const g of sharedGrants()) {
+      list.push({ id: g.homeId, name: g.homeName + ' · shared', tenantId: g.hostTenantId, shared: true, role: g.role, hostName: g.hostName });
+    }
+    return list;
+  }
+  const isSharedSelected = () => !!S.homeTenant && S.homeTenant !== ownTenantId();
 
   // ---------- API ----------
   async function api(path, opts) {
     opts = opts || {};
     if (S.mode === 'demo') return Demo.handle(path, opts);
     const headers = { 'x-app-key': S.key };
+    // Account/People/eWeLink always act on your OWN household, even while a
+    // shared home is selected.
+    const base = path.split('?')[0];
+    if (isSharedSelected() && !['account', 'users', 'ewelink', 'logout', 'login'].includes(base)) {
+      headers['x-home-tenant'] = S.homeTenant;
+    }
     if (opts.body) headers['Content-Type'] = 'application/json';
     let res;
     try {
@@ -1384,7 +1421,15 @@
         else Object.assign(d.status, exp.codes);
       }
       S.gate = null;
-      if (data.me) S.me = data.me;
+      if (data.me) {
+        S.me = data.me;
+        if (!data.me.guest) {
+          S.ownMe = data.me;
+          if (data.me.tenantId) store.set('ownTenantId', data.me.tenantId);
+          if (Array.isArray(data.homes)) { S.ownHomes = data.homes; store.set('ownHomes', JSON.stringify(data.homes)); }
+        }
+      }
+      if (S.mode === 'live' && ownTenantId() && ownTenantId() !== 'owner' && S.accountInvites === null) loadAccountStatus();
       S.sync = !!data.sync;
       if (data.settings && data.settings.icons) { S.icons = Object.assign({}, data.settings.icons); saveIcons(); }
       if (data.settings && data.settings.channelIcons) { S.channelIcons = Object.assign({}, data.settings.channelIcons); saveChannelIcons(); }
@@ -1421,6 +1466,14 @@
           ? 'Your app password was changed on the server. Enter the new one, then set up your PIN again.'
           : 'Please sign in again.';
         S.key = ''; store.del('appKey');
+      } else if (e.code === 'forbidden' && isSharedSelected()) {
+        // The host revoked this shared home: fall back to your own household.
+        S.homeTenant = ''; store.del('homeTenant'); S.homeId = ''; store.del('homeId');
+        S.data = null; toast('That shared home is no longer available.');
+        refresh();
+      } else if (e.code === 'needs_setup' && !isSharedSelected()) {
+        S.gate = 'account-setup'; S.gateError = '';
+        loadAccountStatus();
       } else if (e.code === 'not_configured') {
         S.gate = 'setup'; S.gateError = e.message;
       } else {
@@ -2557,7 +2610,7 @@
   // name over the blurred background, with a big row per home.
   const HOMES_ID = 'homes-pick';
   function homesDevice() {
-    const homes = (S.data && S.data.homes) || [];
+    const homes = allHomes();
     if (homes.length < 2) return null;
     return { id: HOMES_ID, name: 'Homes', category: '', product: '', online: true, room: '', status: {}, homesPick: true, homes };
   }
@@ -2566,17 +2619,22 @@
     // with a checkmark rather than a filled row.
     const cur = S.data && S.data.homeId;
     return '<div class="homes-list" role="listbox" aria-label="Homes">' + d.homes.map((h) => {
-      const on = h.id === cur;
+      const on = h.id === cur && (h.tenantId || '') === (isSharedSelected() ? S.homeTenant : ownTenantId());
       const n = on ? S.data.devices.length : null;
-      return '<button class="home-row' + (on ? ' on' : '') + '" role="option" aria-selected="' + on + '" data-act="home-choose" data-id="' + esc(h.id) + '" data-key="home-' + esc(h.id) + '">' +
+      return '<button class="home-row' + (on ? ' on' : '') + '" role="option" aria-selected="' + on + '" data-act="home-choose" data-id="' + esc(h.id) + '" data-tenant="' + esc(h.tenantId || '') + '" data-key="home-' + esc((h.tenantId || '') + '-' + h.id) + '">' +
         '<span class="home-row-ic" aria-hidden="true">' + roomGlyph('home', 26) + '</span><span class="home-row-txt"><span class="home-row-name">' + esc(h.name) + '</span>' +
-        (on ? '<span class="home-row-sub">' + n + ' accessor' + (n === 1 ? 'y' : 'ies') + '</span>' : '') + '</span>' +
+        (on ? '<span class="home-row-sub">' + n + ' accessor' + (n === 1 ? 'y' : 'ies') + '</span>'
+          : h.shared ? '<span class="home-row-sub">' + esc(h.hostName || 'Shared') + ' · ' + esc(h.role || 'member') + '</span>' : '') + '</span>' +
         '<span class="home-row-check" aria-hidden="true">' + (on ? icon('check', 22) : '') + '</span></button>';
     }).join('') + '</div>';
   }
-  function switchHome(id) {
-    if (!id || (S.data && id === S.data.homeId)) return;
-    S.homeId = id; store.set('homeId', id); S.room = 'All';
+  function switchHome(id, tenantId) {
+    const tenant = tenantId && tenantId !== ownTenantId() ? tenantId : '';
+    if (!id || (S.data && id === S.data.homeId && tenant === (isSharedSelected() ? S.homeTenant : ''))) return;
+    S.homeId = id; store.set('homeId', id);
+    S.homeTenant = tenant;
+    if (tenant) store.set('homeTenant', tenant); else store.del('homeTenant');
+    S.room = 'All';
     S.data = null; S.iconPicking = null; S.iconPickingCh = null; S.roomPicking = null; S.renaming = null; S.sceneState = {};
     if (route().view === 'device') history.replaceState(null, '', location.pathname + location.search + '#devices');
     refresh();
@@ -3811,8 +3869,9 @@
     if (!rooms.includes(S.room)) S.room = 'All';
     const shown = fDevs.filter((d) => S.room === 'All' || (S.room === 'Other' ? !d.room : d.room === S.room));
 
-    const homes = data.homes || [];
-    const homeName = home ? home.name : 'My Home';
+    const homes = allHomes();
+    const curHome = homes.find((h) => h.id === data.homeId && (h.tenantId || '') === (isSharedSelected() ? S.homeTenant : ownTenantId()));
+    const homeName = curHome ? curHome.name : (home ? home.name : 'My Home');
     const homeLine = homes.length > 1
       ? '<button class="home-pick home-btn" data-act="homes-open" data-key="home-head" aria-haspopup="dialog" aria-label="' + esc('Home: ' + homeName + '. Change home') + '">' +
         '<span class="home-name">' + esc(homeName) + '</span><span class="title-chevron" aria-hidden="true">' + icon('down', 16) + '</span></button>'
@@ -6787,7 +6846,8 @@ function kClockPicker() {
     '<div class="detail-head se-head-top"><button class="round-btn" data-act="tab" data-tab="' + (back || 'me') + '" data-key="' + key + '" aria-label="Back">' + icon('back', 20) + '</button>' +
     '<div><p class="sub">' + sub + '</p><h1 class="detail-title">' + title + '</h1></div></div>';
   const noteBelow = (t) => '<p class="note" style="text-align:left;margin-top:10px;max-width:none">' + t + '</p>';
-  const isAdminView = () => S.mode === 'demo' || (S.mode === 'live' && (!S.me || S.me.role === 'admin'));
+  // Admin of your OWN household (a guest role in a shared home never counts).
+  const isAdminView = () => S.mode === 'demo' || (S.mode === 'live' && (!S.ownMe && !S.me || (S.ownMe || S.me).role === 'admin'));
   const pollLabel = () => ({ 2000: 'Every 2 s', 4000: 'Every 4 s', 10000: 'Every 10 s', 30000: 'Every 30 s' })[S.pollMs] || 'Every ' + Math.round(S.pollMs / 1000) + ' s';
 
   // ---------- eWeLink ----------
@@ -6798,7 +6858,7 @@ function kClockPicker() {
     try {
       const st = await api('ewelink');
       const devs = st.linked ? await api('ewelink', { method: 'POST', body: { action: 'devices' } }) : { devices: [] };
-      S.ewelink = { linked: !!st.linked, appConfigured: !!st.appConfigured, mode: st.mode || null, devices: devs.devices || [] };
+      S.ewelink = { linked: !!st.linked, appConfigured: !!st.appConfigured, mode: st.mode || null, email: st.email || null, tenant: !!st.tenant, devices: devs.devices || [] };
     } catch (e) {
       S.ewelink = { linked: false, appConfigured: false, devices: [], error: e.message };
       toast('Couldn\'t load eWeLink: ' + e.message);
@@ -6850,12 +6910,22 @@ function kClockPicker() {
       html += noteBelow('Linking needs eWeLink set up on the server first - either the app ID from the developer certification, or the account email and password.');
       return html;
     }
+    if (!ew.linked && ew.tenant) {
+      html += '<form class="user-form" data-act="ewelink-link-form">' +
+        '<div class="field"><label for="ew-email">eWeLink email</label><input id="ew-email" name="email" type="email" autocomplete="email" data-key="ew-email"></div>' +
+        '<div class="field"><label for="ew-pw">eWeLink password</label><input id="ew-pw" name="password" type="password" autocomplete="current-password" data-key="ew-pw"></div>' +
+        '<div class="field"><label for="ew-cc">Country code</label><input id="ew-cc" name="countryCode" type="text" value="+62" data-key="ew-cc"></div>' +
+        (S.gateError ? '<p class="error" role="alert">' + esc(S.gateError) + '</p>' : '') +
+        '<button class="btn" type="submit" data-key="ew-link-save"' + (S.accountBusy ? ' disabled' : '') + '>' + (S.accountBusy ? 'Signing in to eWeLink…' : 'Link account') + '</button></form>';
+      html += noteBelow('Signs in the way the eWeLink app does and tests it before saving. Your password is stored encrypted and never shown. Devices you assign to a home show there as plug tiles.');
+      return html;
+    }
     if (!ew.linked) {
       html += '<div class="list"><button class="list-row" data-act="ewelink-link" data-key="ewelink-link"><span class="label">Link eWeLink account</span>' + icon('chevron', 16) + '</button></div>';
       html += noteBelow(ew.mode === 'unofficial' ? 'Signs in with the eWeLink account set on the server. No sign-in page needed.' : 'This opens eWeLink\'s sign-in page. After you allow it, you are sent back here and the account is linked.');
       return html;
     }
-    html += '<div class="list"><div class="list-row"><span class="label">Account linked</span><span class="value">eWeLink</span></div>' +
+    html += '<div class="list"><div class="list-row"><span class="label">Account linked</span><span class="value">' + esc(ew.email || 'eWeLink') + '</span></div>' +
       '<button class="list-row" data-act="ewelink-unlink" data-key="ewelink-unlink"><span class="label">' + (S.ewelinkUnlinkArmed ? 'Tap again to unlink' : 'Unlink account') + '</span>' + icon('chevron', 16) + '</button></div>';
     const homes = (data && data.homes) || [];
     if (!ew.devices.length) {
@@ -6878,7 +6948,8 @@ function kClockPicker() {
     const data = S.data;
     const live = S.mode === 'live';
     const name = S.me ? S.me.name : (live ? 'Owner' : 'Sample home');
-    const role = S.me ? (S.me.owner ? 'Owner' : S.me.role === 'admin' ? 'Admin' : 'Member') : (live ? 'Connected' : 'Demo');
+    const ownUser = S.ownMe || S.me;
+    const role = ownUser ? (ownUser.owner ? 'Owner' : ownUser.role === 'admin' ? 'Admin' : 'Member') : (live ? 'Connected' : 'Demo');
     const sub = live ? (S.sync ? 'Synced across your devices' : 'This device only') : 'Sample devices';
     let html = '<div class="head"><div><h1 class="title">Me</h1></div></div>';
 
@@ -6887,9 +6958,11 @@ function kClockPicker() {
       (!live ? '<button class="chip" data-act="live" data-key="live">Connect</button>' : '') + '</div></div>';
 
     html += '<div class="list">';
-    if (data && data.homes && data.homes.length > 1) {
+    if (allHomes().length > 1) {
+      const curTenant = isSharedSelected() ? S.homeTenant : ownTenantId();
       html += '<div class="list-row"><label class="label" for="home-select">Home</label><select id="home-select" data-act="home" data-key="home-select">' +
-        data.homes.map((h) => '<option value="' + esc(h.id) + '"' + (h.id === data.homeId ? ' selected' : '') + '>' + esc(h.name) + '</option>').join('') + '</select></div>';
+        allHomes().map((h) => '<option value="' + esc((h.tenantId || '') + '|' + h.id) + '"' +
+          (h.id === (data && data.homeId) && (h.tenantId || '') === curTenant ? ' selected' : '') + '>' + esc(h.name) + '</option>').join('') + '</select></div>';
     }
     if (S.mode === 'demo' || S.sync) html += chevRow('tab', 'activity', 'activity-open', 'Activity', 'Who did what');
     if (isAdminView()) {
@@ -6898,6 +6971,18 @@ function kClockPicker() {
     }
     html += chevRow('tab', 'icons', 'icons-open', 'Device icons', '');
     html += chevRow('tab', 'ewelink', 'ewelink-open', 'eWeLink', S.ewelink && S.ewelink !== 'loading' ? (S.ewelink.linked ? 'Linked' : 'Not linked') : '');
+    if (isOperator()) {
+      html += chevRow('tab', 'admin', 'admin-open', 'Admin',
+        S.adminSignupPaused ? 'Sign-ups paused'
+          : (Array.isArray(S.adminHouseholds) ? S.adminHouseholds.length + (S.adminHouseholds.length === 1 ? ' household' : ' households') : ''));
+    }
+    if (isTenant()) {
+      if (S.accountInvites === null && live) loadAccountStatus();
+      const pending = Array.isArray(S.accountInvites) ? S.accountInvites.length : 0;
+      html += chevRow('tab', 'account', 'account-open', 'Account',
+        pending ? pending + (pending === 1 ? ' invitation' : ' invitations')
+          : (S.account && S.account.email ? S.account.email : ''));
+    }
     if (data && (data.rooms || []).length) { const fl = floorCfg(data.homeId).list.length; html += chevRow('tab', 'floors', 'floors-open', 'Floors', fl ? fl + (fl === 1 ? ' floor' : ' floors') : 'Off'); }
     html += chevRow('kiosk-enter', null, 'kiosk-open', 'HomeView', 'Clock, scenes, devices');
     html += '</div>';
@@ -6916,10 +7001,143 @@ function kClockPicker() {
     return html;
   }
 
+
+  function accountView() {
+    let html = subHead('Me', 'Account', 'me', 'account-back');
+    if (!S.account) { loadAccountStatus(); return html + loadingView(); }
+    const a = S.account, t = a.tuya || {};
+    html += '<div class="list">' +
+      '<div class="list-row"><span class="label">Email</span><span class="value">' + esc(a.email) + (a.emailVerified ? '' : ' · unverified') + '</span></div>' +
+      '<div class="list-row"><span class="label">Tuya project</span><span class="value">' + (a.tuya ? esc(t.region) + ' · ' + esc(t.clientId) : 'Not connected') + '</span></div></div>';
+    if (!a.emailVerified) {
+      html += '<div class="list"><button class="list-row" data-act="resend-verify" data-key="resend-verify"><span class="label">Resend verification email</span>' + icon('chevron', 16) + '</button></div>';
+    }
+    if (S.accountInvites === null) loadAccountStatus();
+    const pendingInvites = Array.isArray(S.accountInvites) ? S.accountInvites : [];
+    if (pendingInvites.length) {
+      html += '<h2 class="section-title">Invitations</h2><div class="list">' + pendingInvites.map((inv) =>
+        '<div class="list-row user-row"><div class="user-top"><span class="label">' + esc(inv.homeName) +
+        '<span class="floor-count">Shared by ' + esc(inv.hostName) + ' · you would be ' + esc(inv.role) + '</span></span></div>' +
+        '<div class="pin-actions"><button class="btn ghost" data-act="invite-decline" data-id="' + esc(inv.id) + '" data-key="invdec-' + esc(inv.id) + '">Decline</button>' +
+        '<button class="btn" data-act="invite-accept" data-id="' + esc(inv.id) + '" data-key="invacc-' + esc(inv.id) + '">Accept</button></div></div>'
+      ).join('') + '</div>' +
+      noteBelow('Accepting adds this home next to your own — your household, devices and settings stay exactly as they are.');
+    }
+    const grants = sharedGrants();
+    if (grants.length) {
+      html += '<h2 class="section-title">Shared with you</h2><div class="list">' + grants.map((g) => {
+        const armed = S.leaveArmed === g.inviteId;
+        return '<div class="list-row user-row"><div class="user-top"><span class="label">' + esc(g.homeName) +
+          '<span class="floor-count">Shared by ' + esc(g.hostName) + ' · ' + esc(g.role) + '</span></span>' +
+          '<button class="user-remove' + (armed ? ' armed' : '') + '" data-act="invite-leave" data-id="' + esc(g.inviteId) +
+          '" data-key="invleave-' + esc(g.inviteId) + '">' + (armed ? 'Confirm' : 'Leave') + '</button></div></div>';
+      }).join('') + '</div>';
+    }
+    html += '<h2 class="section-title">Tuya connection</h2>' +
+      '<form class="user-form" data-act="account-setup">' + tuyaSetupFields(t) +
+      (S.gateError ? '<p class="error" role="alert">' + esc(S.gateError) + '</p>' : '') +
+      '<button class="btn" type="submit" data-key="setup-save"' + (S.accountBusy ? ' disabled' : '') + '>' + (S.accountBusy ? 'Testing with Tuya…' : 'Test & save') + '</button></form>' +
+      noteBelow('Changing these re-tests them with Tuya before saving. The Access Secret is stored encrypted and never shown.');
+    html += '<h2 class="section-title">Password</h2>' +
+      '<form class="user-form" data-act="account-password">' +
+      '<div class="field"><label for="ac-current">Current password</label><input id="ac-current" name="current" type="password" autocomplete="current-password" data-key="ac-current"></div>' +
+      '<div class="field"><label for="ac-new">New password (10+ characters)</label><input id="ac-new" name="password" type="password" autocomplete="new-password" data-key="ac-new"></div>' +
+      '<button class="btn soft-btn" type="submit" data-key="ac-pw-save">Change password</button></form>';
+    html += '<h2 class="section-title">Your data</h2><div class="list">' +
+      '<a class="list-row" href="/privacy.html" target="_blank" rel="noopener"><span class="label">Privacy policy</span>' + icon('chevron', 16) + '</a>' +
+      '<a class="list-row" href="/terms.html" target="_blank" rel="noopener"><span class="label">Terms</span>' + icon('chevron', 16) + '</a></div>' +
+      '<form class="user-form" data-act="account-delete">' +
+      '<div class="field"><label for="ac-del-pw">Delete household — enter your password</label><input id="ac-del-pw" name="password" type="password" autocomplete="current-password" data-key="ac-del-pw"></div>' +
+      '<button class="btn danger-btn" type="submit" data-key="ac-delete">' + (S.deleteArmed ? 'Tap again to delete everything' : 'Delete household') + '</button></form>' +
+      noteBelow('Deleting removes your account, encrypted Tuya secret, settings, people and activity from this server. Your Tuya devices and Tuya account are untouched.');
+    return html;
+  }
+
+  // Server-owner admin: households on this server + the sign-up pause.
+  // Visible only to the owner household's owner; the server re-checks.
+  const isOperator = () => {
+    const u = S.ownMe || (S.me && !S.me.guest ? S.me : null);
+    return S.mode === 'live' && !!u && u.owner && u.role === 'admin' && u.tenantId === 'owner';
+  };
+  async function loadAdmin() {
+    if (S.adminBusy) return;
+    S.adminBusy = true;
+    try {
+      const r = await api('account', { method: 'POST', body: { op: 'admin-households' } });
+      S.adminHouseholds = Array.isArray(r.households) ? r.households : [];
+      S.adminSignupPaused = !!r.signupPaused; S.adminError = '';
+    } catch (e) { S.adminHouseholds = []; S.adminError = e.message; }
+    S.adminBusy = false; render();
+  }
+  function adminView() {
+    let html = subHead('Me', 'Admin', 'me', 'admin-back');
+    if (!isOperator()) return html + noteBelow('Only the server owner can see this.');
+    if (S.adminHouseholds === null) { loadAdmin(); return html + loadingView(); }
+    html += '<h2 class="section-title">New sign-ups</h2><div class="list">' +
+      '<div class="list-row"><span class="label" id="admin-pause-label">Pause new sign-ups</span>' +
+      '<button class="switch" role="switch" aria-checked="' + !!S.adminSignupPaused + '" aria-labelledby="admin-pause-label" data-act="admin-signup-pause" data-key="admin-pause"><span class="knob"></span></button></div></div>' +
+      noteBelow('Paused sign-ups turn away new households only — everyone already here keeps working.');
+    html += '<h2 class="section-title">Households</h2>';
+    if (S.adminError) html += '<p class="error" role="alert">' + esc(S.adminError) + '</p>';
+    const list = S.adminHouseholds;
+    html += '<div class="list">' + (list.length ? list.map((h) => {
+      const armed = S.adminArmed === h.id;
+      const bits = [h.created ? 'Joined ' + new Date(h.created).toLocaleDateString() : '',
+        h.configured ? 'Tuya connected' : 'Not set up',
+        h.ewelinkLinked ? 'eWeLink linked' : '', h.disabled ? 'Disabled' : ''].filter(Boolean).join(' · ');
+      return '<div class="list-row user-row"><div class="user-top"><span class="label">' +
+        esc(h.name ? h.name + ' · ' + h.email : h.email) +
+        '<span class="floor-count">' + esc(bits) + '</span></span>' +
+        '<button class="user-remove' + (armed ? ' armed' : '') + '" data-act="admin-toggle-household" data-id="' + esc(h.id) +
+        '" data-disabled="' + (h.disabled ? '0' : '1') + '" data-key="adm-' + esc(h.id) + '">' +
+        (armed ? 'Confirm' : h.disabled ? 'Enable' : 'Disable') + '</button></div></div>';
+    }).join('') : '<div class="list-row"><span class="label">No households yet</span></div>') + '</div>';
+    html += noteBelow('Disabling signs that household out everywhere at once and blocks sign-in until you enable it again. Nothing is deleted.');
+    return html;
+  }
+
   function peopleView() {
     let html = subHead('Me', 'People', 'me', 'people-back');
     html += usersSection().replace('<h2 class="section-title">People</h2>', '');
     html += noteBelow('Members control devices, run scenes and switch automations. Admins can also edit scenes and automations and manage people. Everyone signs in with their own password.');
+    html += invitesSection();
+    return html;
+  }
+
+  // Invite another account (their own household stays theirs) into one home
+  // here. You choose their power: member or admin of that home only.
+  function invitesSection() {
+    if (!S.sync || S.mode !== 'live') return '';
+    let html = '<h2 class="section-title">Guests from other households</h2>';
+    const list = Array.isArray(S.invitesHost) ? S.invitesHost : [];
+    const homes = S.ownHomes.length ? S.ownHomes : ((S.data && !isSharedSelected() && S.data.homes) || []);
+    html += '<div class="list">';
+    html += list.map((inv) => {
+      const armed = S.inviteRevoke === inv.id;
+      const who = inv.inviteeName ? inv.inviteeName + ' · ' + inv.email : inv.email;
+      return '<div class="list-row user-row"><div class="user-top"><span class="label">' + esc(who) +
+        '<span class="floor-count">' + esc(inv.homeName) + ' · ' + esc(inv.role) +
+        (inv.status === 'pending' ? ' · invited' : '') + '</span></span>' +
+        '<button class="user-remove' + (armed ? ' armed' : '') + '" data-act="invite-revoke" data-id="' + esc(inv.id) +
+        '" data-key="invrev-' + esc(inv.id) + '">' + (armed ? 'Confirm' : inv.status === 'pending' ? 'Cancel invite' : 'Remove') + '</button></div></div>';
+    }).join('');
+    const F = S.inviteForm;
+    if (F.open) {
+      html += '<form class="user-form" data-act="invite-add" novalidate>' +
+        '<div class="field"><label for="inv-email">Their account email</label><input id="inv-email" name="email" type="email" autocomplete="off" data-key="inv-email"></div>' +
+        '<div class="field"><label for="inv-home">Home</label><select id="inv-home" name="homeId" data-key="inv-home">' +
+        homes.map((h) => '<option value="' + esc(h.id) + '">' + esc(h.name) + '</option>').join('') + '</select></div>' +
+        '<div class="field"><label for="inv-role">Their power in this home</label><select id="inv-role" name="role" data-key="inv-role">' +
+        '<option value="member">Member: control devices and run scenes</option>' +
+        '<option value="admin">Admin: also edit scenes and automations</option></select></div>' +
+        (F.error ? '<p class="error" role="alert">' + esc(F.error) + '</p>' : '') +
+        '<div class="pin-actions"><button type="button" class="btn ghost" data-act="invite-form-close" data-key="inv-cancel">Cancel</button>' +
+        '<button type="submit" class="btn" data-key="inv-save"' + (F.busy ? ' disabled' : '') + '>' + (F.busy ? 'Inviting…' : 'Send invitation') + '</button></div></form>';
+    } else {
+      html += '<button class="list-row" data-act="invite-form-open" data-key="inv-open"><span class="label">Invite to a home</span>' + icon('plus', 16) + '</button>';
+    }
+    html += '</div>';
+    html += noteBelow('They need an account first, and they keep their own household — this only shares the one home you pick, at the power you pick. You can remove a guest anytime.');
     return html;
   }
 
@@ -6956,7 +7174,7 @@ function kClockPicker() {
             '<button class="list-row" data-act="pin-off" data-key="pin-off"><span class="label">Turn off PIN</span><span class="value">Opens without unlocking</span></button>'
           : '<button class="list-row" data-act="pin-setup" data-key="pin-setup"><span class="label">Unlock with a PIN</span><span class="value">Off</span></button>';
       }
-      if (S.me && !S.me.owner && S.sync) html += pwFormView();
+      if ((S.ownMe || S.me) && !(S.ownMe || S.me).owner && S.sync) html += pwFormView();
       html += '<button class="list-row" data-act="lock" data-key="lock"><span class="label">Lock app</span><span class="value">' +
         (hasPin ? 'Asks for your PIN' : 'Asks for the password again') + '</span></button></div>';
       if (hasPin) html += noteBelow('Home also locks itself after 5 minutes in the background. After ' + PIN_TRIES + ' wrong PINs it asks for your password instead.');
@@ -7078,7 +7296,7 @@ function kClockPicker() {
 
   async function loadUsers() {
     S.users = 'loading';
-    try { S.users = (await api('users')).users || []; }
+    try { const r = await api('users'); S.users = r.users || []; S.invitesHost = r.invites || []; }
     catch (e) { S.users = { error: e.message }; }
     render();
   }
@@ -7123,19 +7341,193 @@ function kClockPicker() {
       '</div></div>';
   }
 
+
+  // ---------- Public households (2.94.00) ----------
+  const isTenant = () => !!(ownTenantId() && ownTenantId() !== 'owner');
+  async function loadAccountConfig() {
+    if (S.accountCfg || S.mode !== 'live') return;
+    try {
+      const res = await fetch('/api/router?r=account', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ op: 'config' }) });
+      S.accountCfg = await res.json().catch(() => null);
+      if (S.accountCfg && S.accountCfg.turnstileSiteKey && !document.querySelector('script[data-turnstile]')) {
+        const sc = document.createElement('script');
+        sc.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js';
+        sc.async = true; sc.dataset.turnstile = '1';
+        document.head.appendChild(sc);
+      }
+      if (S.gate === 'login') render();
+    } catch (e) { /* sign-up button just stays hidden */ }
+  }
+  // The gate redraw patches the form in place, which strips the Turnstile
+  // iframe/token out of its (childless in the template) container. Re-render
+  // the widget whenever the sign-up form is on screen without one — after a
+  // failed submit especially, or every retry is rejected for a missing token.
+  let turnstileRetry = null;
+  let turnstileToken = '';
+  function ensureTurnstile(n) {
+    if (S.gate !== 'login' || S.authMode !== 'signup' || S.accountBusy) return;
+    if (!S.accountCfg || !S.accountCfg.turnstileSiteKey) return;
+    const box = document.querySelector('.cf-turnstile');
+    // A redraw can leave the hidden response input behind with no iframe —
+    // that husk must not count as a live widget (it never produces a token).
+    if (!box || box.querySelector('iframe')) return;
+    if (window.turnstile) {
+      box.innerHTML = '';
+      try {
+        window.turnstile.render(box, {
+          sitekey: S.accountCfg.turnstileSiteKey,
+          callback: (t) => { turnstileToken = t || ''; },
+          'expired-callback': () => { turnstileToken = ''; },
+          'error-callback': () => { turnstileToken = ''; },
+        });
+      } catch (e) { /* already rendered */ }
+      return;
+    }
+    if ((n == null ? 10 : n) > 0 && !turnstileRetry) {
+      turnstileRetry = setTimeout(() => { turnstileRetry = null; ensureTurnstile((n == null ? 10 : n) - 1); }, 400);
+    }
+  }
+  async function loadAccountStatus() {
+    try {
+      const r = await api('account');
+      if (r.account) { S.account = r.account; store.set('ownTenantId', r.account.id); }
+      if (Array.isArray(r.invites)) S.accountInvites = r.invites;
+      render();
+    } catch (e) { /* wizard still works without prefill */ }
+  }
+  // After sign-in/sign-up with a household account: slower polling by default
+  // (their Tuya trial quota + shared server), wizard until Tuya is connected.
+  function applyAccount(account) {
+    if (!account) return false;
+    S.account = account;
+    if (account.id) store.set('ownTenantId', account.id);
+    S.accountInvites = null;
+    if (!store.get('pollMs')) { S.pollMs = 10000; store.set('pollMs', '10000'); }
+    if (account.needsSetup) {
+      // No own Tuya project yet, but a shared home is waiting: go straight
+      // there. Their own setup can finish anytime from Me > Account.
+      const grant = sharedGrants()[0];
+      if (grant) {
+        S.homeTenant = grant.hostTenantId; store.set('homeTenant', grant.hostTenantId);
+        S.homeId = grant.homeId; store.set('homeId', grant.homeId);
+        return false;
+      }
+      S.gate = 'account-setup'; S.gateError = ''; render(); return true;
+    }
+    return false;
+  }
+  const TUYA_REGIONS = [['sg', 'Singapore'], ['us', 'Western America'], ['us-e', 'Eastern America'],
+    ['eu', 'Central Europe'], ['eu-w', 'Western Europe'], ['in', 'India'], ['cn', 'China']];
+  function tuyaSetupFields(tuya) {
+    const t = tuya || {};
+    return '<div class="field"><label for="su-client">Access ID / Client ID</label>' +
+      '<input id="su-client" name="clientId" autocomplete="off" required data-key="su-client" value="' + esc(t.clientId || '') + '"></div>' +
+      '<div class="field"><label for="su-secret">Access Secret</label>' +
+      '<input id="su-secret" name="secret" type="password" autocomplete="off" required maxlength="32" data-key="su-secret" placeholder="' + (t.secretSet ? 'Saved — enter again to change' : '') + '"></div>' +
+      '<div class="field"><label for="su-uid">UID (linked app account)</label>' +
+      '<input id="su-uid" name="uid" autocomplete="off" required data-key="su-uid" value="' + esc(t.uid || '') + '"></div>' +
+      '<div class="field"><label for="su-region">Data center region</label><select id="su-region" name="region" data-key="su-region">' +
+      TUYA_REGIONS.map(([v, label]) => '<option value="' + v + '"' + (t.region === v ? ' selected' : '') + '>' + label + ' (' + v + ')</option>').join('') + '</select></div>' +
+      '<div class="field"><label for="su-irhub">IR blaster device ID (optional)</label>' +
+      '<input id="su-irhub" name="irHub" autocomplete="off" data-key="su-irhub" value="' + esc(t.irHub || '') + '"></div>';
+  }
+  function setupWizardView() {
+    const t = S.account && S.account.tuya;
+    return '<div class="gate gate-scroll"><form class="gate-box" data-act="account-setup" novalidate>' +
+      '<span class="gate-mark"><img src="/icons/logo.webp" alt="" width="64" height="64" draggable="false"></span>' +
+      '<h1 class="title">Connect your Tuya home</h1>' +
+      '<p>Home talks to your devices through your own free Tuya Cloud project, so only you control your home. ' +
+      'It takes about 10 minutes, once:</p>' +
+      '<ol class="setup-steps">' +
+      '<li>Sign up at <a href="https://iot.tuya.com" target="_blank" rel="noopener"><b>iot.tuya.com</b></a>, then <b>Cloud → Development → Create Cloud Project</b> (Industry: Smart Home, method: Smart Home). Pick the data center matching your Tuya/Smart Life app region (app: Me → Settings → Account and Security).</li>' +
+      '<li>Accept the suggested API services (IoT Core + Authorization), then note the <b>Access ID</b> and <b>Access Secret</b> on the project Overview.</li>' +
+      '<li>In the project: <b>Devices → Link App Account → Add App Account</b>, and scan the QR code with your Tuya/Smart Life app. Your <b>UID</b> is shown next to the linked account.</li>' +
+      '<li>Paste the three values below. We test them with Tuya first and only save them if they work. Your Access Secret is stored encrypted and never shown again.</li></ol>' +
+      tuyaSetupFields(t) +
+      (S.gateError ? '<p class="' + (S.accountBusy ? 'note' : 'error') + '" role="alert">' + esc(S.gateError) + '</p>' : '') +
+      '<button class="btn" type="submit" data-key="setup-save"' + (S.accountBusy ? ' disabled' : '') + '>' + (S.accountBusy ? 'Testing with Tuya…' : 'Test & save') + '</button>' +
+      '<p class="note">Tuya\'s free IoT Core trial needs extending every few months (Cloud → My Services → Extend Trial Period) or devices stop responding here. ' +
+      'Live updates default to Normal (10 s) to save your monthly API allowance; change it in Me → Settings.</p>' +
+      '<button class="btn ghost" type="button" data-act="signout" data-key="setup-signout">Sign out</button>' +
+      '</form></div>';
+  }
+  async function submitTuyaSetup(form) {
+    const f = form.elements;
+    const body = { op: 'setup', clientId: f.clientId.value.trim(), secret: f.secret.value.trim(),
+      uid: f.uid.value.trim(), region: f.region.value, irHub: f.irHub.value.trim() };
+    if (!body.clientId || !body.secret || !body.uid) { S.gateError = 'Fill in the Access ID, Access Secret and UID.'; render(); return; }
+    S.accountBusy = true; S.gateError = 'Testing with Tuya…'; render();
+    try {
+      const r = await api('account', { method: 'POST', body });
+      S.account = r.account; S.accountBusy = false; S.gateError = '';
+      S.gate = null; S.data = null;
+      toast(r.homes && r.homes.length ? 'Connected — ' + r.homes.map((h) => h.name).join(', ') : 'Connected. No homes found yet — check the linked account in Tuya.');
+      refresh();
+    } catch (e) {
+      S.accountBusy = false; S.gateError = e.message; render();
+    }
+  }
+
+  function authSwitch(mode) {
+    return '<div class="auth-switch" role="group" aria-label="Sign in or create account">' +
+      '<button type="button" data-act="auth-mode" data-mode="login" data-key="to-login" aria-pressed="' + (mode === 'login') + '">Sign in</button>' +
+      '<button type="button" data-act="auth-mode" data-mode="signup" data-key="to-signup" aria-pressed="' + (mode === 'signup') + '">Create account</button></div>';
+  }
   function gateView() {
     if (S.gate === 'pin' || S.gate === 'pin-new') return pinView();
+    if (S.gate === 'account-setup') return setupWizardView();
     const setup = S.gate === 'setup';
-    return '<div class="gate"><form class="gate-box" data-act="unlock" novalidate>' +
-      '<span class="gate-mark"><img src="/icons/logo.webp" alt="" width="64" height="64" draggable="false"></span>' +
-      '<h1 class="title">' + (setup ? 'Finish setting up your server' : 'Sign in to Home') + '</h1>' +
-      (setup
-        ? '<p>' + esc(S.gateError) + ' Add the environment variables listed in the README to your Vercel project, redeploy, then try again.</p>' +
-          '<button class="btn" type="button" data-act="retry" data-key="retry">Try again</button>'
-        : '<p>Enter your password. The owner uses APP_PASSWORD from Vercel; others use the password an admin gave them.</p>' +
-          '<div class="field"><label for="pw">Password</label><input id="pw" name="pw" type="password" autocomplete="current-password" required data-key="pw"></div>' +
-          (S.gateError ? '<p class="' + (S.gateError === 'Signing in…' ? 'note' : 'error') + '" role="alert">' + esc(S.gateError) + '</p>' : '') +
-          '<button class="btn" type="submit" data-key="unlock">Sign in</button>') +
+    if (setup) {
+      return '<div class="gate"><form class="gate-box" data-act="unlock" novalidate>' +
+        '<span class="gate-mark"><img src="/icons/logo.webp" alt="" width="64" height="64" draggable="false"></span>' +
+        '<h1 class="title">Finish setting up your server</h1>' +
+        '<p>' + esc(S.gateError) + ' Add the environment variables listed in the README to your Vercel project, redeploy, then try again.</p>' +
+        '<button class="btn" type="button" data-act="retry" data-key="retry">Try again</button>' +
+        '<button class="btn ghost" type="button" data-act="demo" data-key="demo">Preview with sample devices</button>' +
+        '</form></div>';
+    }
+    if (!S.accountCfg) loadAccountConfig();
+    const cfg = S.accountCfg || {};
+    const err = S.gateError ? '<p class="' + (/…$/.test(S.gateError) ? 'note' : 'error') + '" role="alert">' + esc(S.gateError) + '</p>' : '';
+    const mark = '<span class="gate-mark"><img src="/icons/logo.webp" alt="" width="64" height="64" draggable="false"></span>';
+    if (S.authMode === 'signup') {
+      return '<div class="gate gate-scroll"><form class="gate-box" data-act="signup" novalidate>' + mark +
+        '<h1 class="title">Create your household</h1>' +
+        '<p>Your own Home for your own Tuya devices. You connect your free Tuya Cloud project in the next step — nobody else can see or control your home.</p>' +
+        authSwitch('signup') +
+        (cfg.signupPaused ? '<p class="note" role="alert">New sign-ups are paused right now. If you already have an account, sign in instead.</p>' : '') +
+        '<div class="field"><label for="su-name">Your name</label><input id="su-name" name="name" autocomplete="name" data-key="su-name"></div>' +
+        '<div class="field"><label for="su-email">Email</label><input id="su-email" name="email" type="email" autocomplete="email" required data-key="su-email"></div>' +
+        '<div class="field"><label for="su-pw">Password (10+ characters)</label><input id="su-pw" name="pw" type="password" autocomplete="new-password" required data-key="su-pw"></div>' +
+        (cfg.turnstileSiteKey ? '<div class="cf-turnstile" data-sitekey="' + esc(cfg.turnstileSiteKey) + '"></div>' : '') +
+        err +
+        '<button class="btn" type="submit" data-key="signup-submit"' + (S.accountBusy || cfg.signupPaused ? ' disabled' : '') + '>Create household</button>' +
+        '<p class="note">By creating an account you agree to the <a href="/terms.html" target="_blank" rel="noopener">terms</a> and <a href="/privacy.html" target="_blank" rel="noopener">privacy policy</a>. This is a free hobby project with no ads.</p>' +
+        '</form></div>';
+    }
+    if (S.authMode === 'reset' || S.authMode === 'reset-token') {
+      const tokenMode = S.authMode === 'reset-token';
+      return '<div class="gate"><form class="gate-box" data-act="' + (tokenMode ? 'reset-token' : 'reset-request') + '" novalidate>' + mark +
+        '<h1 class="title">' + (tokenMode ? 'Choose a new password' : 'Reset your password') + '</h1>' +
+        (tokenMode
+          ? '<div class="field"><label for="rs-pw">New password (10+ characters)</label><input id="rs-pw" name="pw" type="password" autocomplete="new-password" required data-key="rs-pw"></div>'
+          : '<p>Enter your account email and we\'ll send a reset link.</p>' +
+            '<div class="field"><label for="rs-email">Email</label><input id="rs-email" name="email" type="email" autocomplete="email" required data-key="rs-email"></div>') +
+        err +
+        '<button class="btn" type="submit" data-key="reset-submit">' + (tokenMode ? 'Save new password' : 'Send reset link') + '</button>' +
+        '<button class="btn ghost" type="button" data-act="auth-mode" data-mode="login" data-key="to-login">Back to sign in</button>' +
+        '</form></div>';
+    }
+    return '<div class="gate"><form class="gate-box" data-act="unlock" novalidate>' + mark +
+      '<h1 class="title">Sign in to Home</h1>' +
+      '<p>Welcome back. Sign in with your email and password.</p>' +
+      (cfg.signup ? authSwitch('login') : '') +
+      '<div class="field"><label for="email">Email</label><input id="email" name="email" type="email" autocomplete="email" data-key="email"></div>' +
+      '<div class="field"><label for="pw">Password</label><input id="pw" name="pw" type="password" autocomplete="current-password" required data-key="pw"></div>' +
+      err +
+      '<button class="btn" type="submit" data-key="unlock">Sign in</button>' +
+      '<p class="note">Using a household password only? Leave email blank.</p>' +
+      (cfg.emailVerification ? '<button class="btn ghost" type="button" data-act="auth-mode" data-mode="reset" data-key="to-reset">Forgot password</button>' : '') +
       '<button class="btn ghost" type="button" data-act="demo" data-key="demo">Preview with sample devices</button>' +
       '</form></div>';
   }
@@ -7153,7 +7545,7 @@ function kClockPicker() {
 
   // Gentle page transitions: deeper screens slide in from the right, going back slides from the left,
   // switching tabs fades. Skipped after a swipe-back (it already animated) and for reduced motion.
-  const DEPTH = { devices: 1, scenes: 1, me: 1, device: 2, 'scene-edit': 2, 'auto-edit': 2, icons: 2, changelog: 3, activity: 2, backgrounds: 3, history: 2, people: 2, appearance: 2, settings: 2, about: 2, attention: 2, kiosk: 2 };
+  const DEPTH = { devices: 1, scenes: 1, me: 1, device: 2, 'scene-edit': 2, 'auto-edit': 2, icons: 2, changelog: 3, activity: 2, backgrounds: 3, history: 2, people: 2, appearance: 2, settings: 2, about: 2, attention: 2, kiosk: 2, account: 2, admin: 2 };
   let skipAnim = false;
   function animateRoute(from, to, isWide) {
     if (skipAnim) { skipAnim = false; return; }
@@ -7248,6 +7640,7 @@ function kClockPicker() {
       shell = null;
       app.className = '';
       if (fresh) { app._gate = S.gate; setHtml(app, gateView()); } else patchHtml(app, gateView());
+      ensureTurnstile();
       const pw = $('#pw');
       if (pw && (!focusKey || focusKey === 'pw')) pw.focus();
       else if (focusKey) {
@@ -7308,6 +7701,10 @@ function kClockPicker() {
       mainHtml = floorsView();
     } else if (r.view === 'ewelink') {
       mainHtml = ewelinkView();
+    } else if (r.view === 'account') {
+      mainHtml = accountView();
+    } else if (r.view === 'admin') {
+      mainHtml = adminView();
     } else if (r.view === 'about') {
       mainHtml = aboutView();
     } else if (r.view === 'attention') {
@@ -7840,6 +8237,67 @@ function kClockPicker() {
       case 'ewelink-link': ewelinkLink(); break;
       case 'ewelink-unlink': ewelinkUnlink(); break;
       case 'ewelink-retry': S.ewelink = null; loadEwelink(); break;
+      case 'invite-accept': case 'invite-decline': case 'invite-leave': {
+        const act = el.dataset.act;
+        if (act === 'invite-leave' && S.leaveArmed !== id) {
+          S.leaveArmed = id; render();
+          setTimeout(() => { if (S.leaveArmed === id) { S.leaveArmed = null; render(); } }, 4000);
+          break;
+        }
+        S.leaveArmed = null;
+        (async () => {
+          try {
+            const r = await api('account', { method: 'POST', body: { op: act, id } });
+            if (r.account) S.account = r.account;
+            if (Array.isArray(r.invites)) S.accountInvites = r.invites;
+            toast(act === 'invite-accept' ? 'Shared home added — find it in the home picker'
+              : act === 'invite-decline' ? 'Invitation declined' : 'Left the shared home');
+            if (act === 'invite-leave' && isSharedSelected() &&
+                !sharedGrants().some((g) => g.hostTenantId === S.homeTenant && g.homeId === S.homeId)) {
+              S.homeTenant = ''; store.del('homeTenant'); S.homeId = ''; store.del('homeId'); S.data = null;
+            }
+            refresh();
+          } catch (err) { toast(err.message); }
+          render();
+        })();
+        break;
+      }
+      case 'invite-form-open': S.inviteForm = { email: '', homeId: '', role: 'member', error: '', busy: false, open: true }; render(); focusFirst('inv-email'); break;
+      case 'invite-form-close': S.inviteForm.open = false; render(); break;
+      case 'invite-revoke':
+        if (S.inviteRevoke !== id) { S.inviteRevoke = id; render(); setTimeout(() => { if (S.inviteRevoke === id) { S.inviteRevoke = null; render(); } }, 4000); break; }
+        S.inviteRevoke = null; userOp({ op: 'invite-revoke', id }, 'Guest removed'); break;
+      case 'admin-signup-pause': {
+        const paused = !S.adminSignupPaused;
+        (async () => {
+          try {
+            const r = await api('account', { method: 'POST', body: { op: 'admin-signup-pause', paused } });
+            S.adminSignupPaused = !!r.signupPaused;
+            if (S.accountCfg) S.accountCfg.signupPaused = S.adminSignupPaused;
+            toast(S.adminSignupPaused ? 'New sign-ups paused' : 'New sign-ups open');
+          } catch (err) { toast(err.message); }
+          render();
+        })();
+        break;
+      }
+      case 'admin-toggle-household': {
+        if (S.adminArmed !== id) {
+          S.adminArmed = id; render();
+          setTimeout(() => { if (S.adminArmed === id) { S.adminArmed = null; render(); } }, 4000);
+          break;
+        }
+        S.adminArmed = null;
+        const disabled = el.dataset.disabled === '1';
+        (async () => {
+          try {
+            const r = await api('account', { method: 'POST', body: { op: 'admin-disable', id, disabled } });
+            if (Array.isArray(r.households)) S.adminHouseholds = r.households;
+            toast(disabled ? 'Household disabled — signed out everywhere' : 'Household enabled');
+          } catch (err) { toast(err.message); }
+          render();
+        })();
+        break;
+      }
       case 'user-form-open': S.userForm = { name: '', password: '', role: 'member', error: '', busy: false, open: true }; render(); focusFirst('uf-name'); break;
       case 'user-form-close': S.userForm.open = false; render(); break;
       case 'user-del':
@@ -7856,7 +8314,7 @@ function kClockPicker() {
       case 'home-choose': {
         // Close the page first (it shrinks back into the home's name), then switch.
         if (qc) qcClose();
-        setTimeout(() => switchHome(id), 320);
+        setTimeout(() => switchHome(id, el.dataset.tenant || ''), 320);
         break;
       }
       case 'outdoor-air': { const od = outdoorDevice(); if (od) qcOpen(od, el); break; }
@@ -7903,6 +8361,14 @@ function kClockPicker() {
         if (S.key) { S.gate = null; refresh(); } else { S.gate = 'login'; render(); }
         break;
       case 'retry': S.gate = null; refresh(); break;
+      case 'auth-mode':
+        S.authMode = el.dataset.mode || 'login'; S.gateError = ''; render();
+        break;
+      case 'resend-verify':
+        api('account', { method: 'POST', body: { op: 'resend-verify' } })
+          .then(() => toast('Verification email sent'))
+          .catch((e) => toast(e.message));
+        break;
     }
   });
 
@@ -8014,7 +8480,8 @@ function kClockPicker() {
     } else if (act === 'fanspeed' && d) {
       send(d, [{ code: 'fan_speed_percent', value: Number(el.value) }], { fan_speed_percent: Number(el.value) });
     } else if (act === 'home') {
-      switchHome(el.value);
+      const parts = String(el.value).split('|');
+      switchHome(parts.slice(1).join('|'), parts[0]);
     }
   });
 
@@ -8030,26 +8497,120 @@ function kClockPicker() {
       return;
     }
     if (form.dataset.act === 'user-add') { e.preventDefault(); addUser(); return; }
+    if (form.dataset.act === 'invite-add') {
+      e.preventDefault();
+      const F = S.inviteForm;
+      F.busy = true; F.error = ''; render();
+      try {
+        const r = await api('users', { method: 'POST', body: { op: 'invite', email: form.elements.email.value.trim(), homeId: form.elements.homeId.value, role: form.elements.role.value } });
+        if (r.invites) S.invitesHost = r.invites;
+        S.inviteForm = { email: '', homeId: '', role: 'member', error: '', busy: false, open: false };
+        toast('Invitation sent — they accept it in Me > Account');
+      } catch (err) { F.busy = false; F.error = err.message; }
+      render();
+      return;
+    }
     if (form.dataset.act === 'pw-save') { e.preventDefault(); changePassword(); return; }
+    if (form.dataset.act === 'account-setup') { e.preventDefault(); submitTuyaSetup(form); return; }
+    if (form.dataset.act === 'ewelink-link-form') {
+      e.preventDefault();
+      S.accountBusy = true; S.gateError = ''; render();
+      try {
+        await api('ewelink', { method: 'POST', body: { action: 'link', email: form.elements.email.value.trim(), password: form.elements.password.value, countryCode: form.elements.countryCode.value.trim() } });
+        toast('eWeLink linked');
+        S.ewelink = null; loadEwelink();
+      } catch (err) { S.gateError = err.message; }
+      S.accountBusy = false; render();
+      return;
+    }
+    if (form.dataset.act === 'account-password') {
+      e.preventDefault();
+      try {
+        await api('account', { method: 'POST', body: { op: 'password', current: form.elements.current.value, password: form.elements.password.value } });
+        toast('Password changed. Other devices were signed out.');
+      } catch (err) { toast(err.message); }
+      render(); return;
+    }
+    if (form.dataset.act === 'account-delete') {
+      e.preventDefault();
+      if (!S.deleteArmed) { S.deleteArmed = true; render(); setTimeout(() => { S.deleteArmed = false; render(); }, 5000); return; }
+      S.deleteArmed = false;
+      try {
+        await api('account', { method: 'POST', body: { op: 'delete', password: form.elements.password.value } });
+        toast('Household deleted');
+        signOut();
+      } catch (err) { toast(err.message); render(); }
+      return;
+    }
+    if (form.dataset.act === 'signup' || form.dataset.act === 'reset-request' || form.dataset.act === 'reset-token') {
+      e.preventDefault();
+      const f = form.elements;
+      if (form.dataset.act === 'signup' && S.accountCfg && S.accountCfg.turnstileSiteKey &&
+          !turnstileToken && !(f['cf-turnstile-response'] && f['cf-turnstile-response'].value)) {
+        S.gateError = 'Tap “Verify you are human” and wait for the green check, then create your household.';
+        render(); return;
+      }
+      S.accountBusy = true; S.gateError = form.dataset.act === 'signup' ? 'Creating your household…' : 'Working…'; render();
+      try {
+        if (form.dataset.act === 'signup') {
+          const turnstile = turnstileToken || (f['cf-turnstile-response'] ? f['cf-turnstile-response'].value : undefined);
+          const res = await fetch('/api/router?r=account', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ op: 'signup', name: f.name.value.trim(), email: f.email.value.trim(), password: f.pw.value, turnstileToken: turnstile }) });
+          const j = await res.json().catch(() => ({}));
+          if (!res.ok || !j.token) throw new Error(j.error || 'Sign-up failed.');
+          S.key = j.token; store.set('appKey', j.token);
+          S.me = j.user || null; S.sync = true;
+          S.mode = 'live'; store.set('mode', 'live');
+          S.accountBusy = false; S.gateError = '';
+          if (j.verifyEmailSent) toast('Check your email to verify your account.');
+          if (!applyAccount(j.account)) { S.gate = null; S.data = null; await refresh(); }
+        } else if (form.dataset.act === 'reset-request') {
+          const res = await fetch('/api/router?r=account', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ op: 'reset-request', email: f.email.value.trim() }) });
+          const j = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(j.error || 'Could not send the reset email.');
+          S.accountBusy = false; S.authMode = 'login';
+          S.gateError = 'If that email has an account, a reset link is on its way.';
+          render();
+        } else {
+          const res = await fetch('/api/router?r=account', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ op: 'reset', token: S.resetToken, password: f.pw.value }) });
+          const j = await res.json().catch(() => ({}));
+          if (!res.ok) throw new Error(j.error || 'That reset link is no longer valid.');
+          S.accountBusy = false; S.resetToken = ''; S.authMode = 'login';
+          S.gateError = 'Password saved. Sign in with your email and new password.';
+          render();
+        }
+      } catch (err) {
+        S.accountBusy = false;
+        S.gateError = err.message || 'Could not reach your server.';
+        render();
+      }
+      return;
+    }
     if (form.dataset.act !== 'unlock') return;
     e.preventDefault();
     const pw = form.elements.pw ? form.elements.pw.value : '';
+    const email = form.elements.email ? form.elements.email.value.trim() : '';
     if (!pw) { S.gateError = 'Enter your password.'; render(); return; }
     S.gateError = 'Signing in…'; render();
-    let token = pw;
+    let token = pw, account = null;
     try {
-      const res = await fetch('/api/router?r=login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password: pw }) });
+      const res = await fetch('/api/router?r=login', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(email ? { email, password: pw } : { password: pw }) });
       const j = await res.json().catch(() => ({}));
-      if (res.ok && j.token) { token = j.token; S.me = j.user || null; S.sync = !!j.sync; }
+      if (res.ok && j.token) { token = j.token; S.me = j.user || null; S.sync = !!j.sync; account = j.account || null; }
       else if (res.status === 401 || res.status === 429) { S.gateError = j.error || 'That password isn\'t right.'; render(); return; }
-      else if (res.status === 503 && j.code === 'not_configured') { S.gate = 'setup'; S.gateError = j.error; render(); return; }
+      else if (res.status === 503 && j.code === 'not_configured' && !email) { S.gate = 'setup'; S.gateError = j.error; render(); return; }
+      else if (email) { S.gateError = j.error || 'Sign-in failed.'; render(); return; }
       // Any other answer (e.g. an older server without /api/login): fall back to the password itself.
     } catch (err) {
       S.gateError = navigator.onLine ? 'Could not reach your server.' : 'You are offline.'; render(); return;
     }
     S.key = token; store.set('appKey', token);
     S.mode = 'live'; store.set('mode', 'live');
-    S.gateError = ''; S.gate = null; S.data = null;
+    S.gateError = ''; S.data = null;
+    if (applyAccount(account)) return;
+    S.gate = null;
     await refresh();
   });
 
@@ -8062,6 +8623,7 @@ function kClockPicker() {
     try {
       const r = await api('users', { method: 'POST', body });
       if (r.users) S.users = r.users;
+      if (r.invites) S.invitesHost = r.invites;
       toast(okMsg);
     } catch (e) { toast(e.message); }
     render();
@@ -8100,7 +8662,11 @@ function kClockPicker() {
   async function signOut() {
     if (S.mode === 'live') { try { await api('logout', { method: 'POST' }); } catch (e) { /* signing out locally anyway */ } }
     wipeVault(); store.del('appKey'); store.del('snap');
-    S.key = ''; S.me = null; S.users = null; S.data = null; S.specs = {};
+    S.key = ''; S.me = null; S.ownMe = null; S.users = null; S.data = null; S.specs = {}; S.account = null;
+    S.accountInvites = null; S.invitesHost = null; S.homeTenant = ''; S.ownHomes = [];
+    S.adminHouseholds = null; S.adminSignupPaused = null; S.adminArmed = null; S.adminError = '';
+    store.del('homeTenant'); store.del('ownHomes'); store.del('ownTenantId');
+    S.authMode = 'login';
     S.gate = 'login'; S.gateError = '';
     render();
   }
@@ -8807,7 +9373,7 @@ function kClockPicker() {
       }
       if (path === 'logout') return { ok: true };
       if (path === 'users') {
-        if (!opts || !opts.method || opts.method === 'GET') return { users: clone(demoUsers) };
+        if (!opts || !opts.method || opts.method === 'GET') return { users: clone(demoUsers), invites: [] };
         if (b.op === 'create') {
           if (demoUsers.some((u) => u.name.toLowerCase() === String(b.name).toLowerCase())) { const e = new Error('That name is taken.'); throw e; }
           demoUsers.push({ id: 'u' + Date.now(), name: b.name, role: b.role, owner: false });
@@ -8815,7 +9381,7 @@ function kClockPicker() {
         if (b.op === 'role') demoUsers.forEach((u) => { if (u.id === b.id) u.role = b.role; });
         if (b.op === 'homes') demoUsers.forEach((u) => { if (u.id === b.id) u.homes = b.homes; });
         if (b.op === 'delete') demoUsers = demoUsers.filter((u) => u.id !== b.id);
-        return { users: clone(demoUsers) };
+        return { users: clone(demoUsers), invites: [] };
       }
       if (path.startsWith('automation-edit?') && /[?&]city=1/.test(path)) return { cityId: '2643743', cityName: 'London' };
       if (path.startsWith('automation-edit?')) {
@@ -8893,6 +9459,26 @@ function kClockPicker() {
       S.ewelink = null;
       if (!S.gate) refresh({ silent: true });
     } catch (e) { toast('Couldn\'t link eWeLink: ' + e.message); }
+  })();
+  // Email links: /#verify/<token> and /#reset/<token> (2.94.00).
+  (async function handleAccountLink() {
+    const m = location.hash.match(/^#(verify|reset)\/(.+)$/);
+    if (!m || S.mode !== 'live') return;
+    history.replaceState(null, '', location.pathname);
+    if (m[1] === 'reset') {
+      S.resetToken = decodeURIComponent(m[2]);
+      S.authMode = 'reset-token'; S.gate = 'login'; S.gateError = '';
+      render();
+      return;
+    }
+    try {
+      const res = await fetch('/api/router?r=account', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ op: 'verify', token: decodeURIComponent(m[2]) }) });
+      const j = await res.json().catch(() => ({}));
+      if (S.account) S.account.emailVerified = true;
+      toast(res.ok ? 'Email verified. Welcome to Home.' : (j.error || 'That verification link is no longer valid.'));
+      if (S.gate === 'login') { S.gateError = res.ok ? 'Email verified. Sign in to continue.' : (j.error || ''); render(); }
+    } catch (e) { toast('Could not verify your email. Try the link again.'); }
   })();
   render();
   if (!S.gate) refresh();

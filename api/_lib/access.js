@@ -5,7 +5,9 @@ const { cached, SLOW } = require('./cache');
 
 const IR_HUBS = ['wnykq', 'hwktwkq'];
 
-function restricted(user) { return !!user && user.role !== 'admin' && Array.isArray(user.homes); }
+// Guests (invited from another household) stay restricted to their granted
+// home(s) even when the host made them an admin of that home.
+function restricted(user) { return !!user && Array.isArray(user.homes) && (user.role !== 'admin' || user.guest); }
 function homeAllowed(user, homeId) { return !restricted(user) || user.homes.includes(String(homeId)); }
 function requireHome(user, homeId) {
   if (!homeAllowed(user, homeId)) throw new TuyaError('You don\'t have access to this home.', 'forbidden', 403);
@@ -54,4 +56,26 @@ async function requireDevice(user, deviceId) {
   if (ids && !ids.has(deviceId)) throw new TuyaError('You don\'t have access to this device.', 'forbidden', 403);
 }
 
-module.exports = { restricted, homeAllowed, requireHome, allowedDeviceIds, requireDevice };
+// A restricted user (e.g. an admin guest) editing a scene/automation in one
+// granted home must not be able to aim it at devices in another home of the
+// host household. App automations execute device commands directly, so the
+// home check on the route alone is not enough — every device the rule
+// watches or controls has to belong to that one home (Tuya devices and IR
+// remotes on its blasters, plus eWeLink devices assigned to it).
+async function requireDevicesInHome(user, homeId, deviceIds) {
+  if (!restricted(user)) return;
+  const wanted = Array.from(new Set((deviceIds || []).map(String).filter(Boolean)));
+  if (!wanted.length) return;
+  const allowed = await allowedDeviceIds({ role: 'admin', guest: true, homes: [String(homeId)] });
+  try {
+    const settings = await require('./store').getJSON('settings', {});
+    for (const id of ((settings.ewelinkHomes || {})[homeId] || [])) allowed.add(String(id));
+  } catch (e) { /* no settings: no eWeLink device is assigned here */ }
+  for (const id of wanted) {
+    if (!allowed.has(id)) {
+      throw new TuyaError('That device isn\'t in this home, so it can\'t be used here.', 'forbidden', 403);
+    }
+  }
+}
+
+module.exports = { restricted, homeAllowed, requireHome, allowedDeviceIds, requireDevice, requireDevicesInHome };

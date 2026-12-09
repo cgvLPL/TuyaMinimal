@@ -25,7 +25,13 @@ const IR_HUBS = ['wnykq', 'hwktwkq'];  // universal IR remote / IR hub categorie
 // Categories that are certainly not IR blasters (so we don't probe them).
 const NOT_HUBS = ['dj', 'dd', 'fwd', 'xdd', 'dc', 'tgq', 'gyd', 'kg', 'cz', 'pc', 'tdq', 'kt', 'wk', 'qn',
   'cl', 'clkg', 'fs', 'mcs', 'pir', 'ywbj', 'rqbj', 'sj', 'sp', 'ms', 'mal', 'sgbj', 'cs', 'jsq', 'xxj'];
-const envHubs = () => String(process.env.TUYA_IR_HUB || '').split(',').map((x) => x.trim()).filter(Boolean);
+const ctx = require('../_lib/context');
+// Owner: TUYA_IR_HUB env. Public household: the IR hub from their setup.
+const envHubs = () => {
+  let raw = process.env.TUYA_IR_HUB || '';
+  if (!ctx.isOwnerTenant()) { try { raw = config().irHub || ''; } catch (e) { raw = ''; } }
+  return String(raw).split(',').map((x) => x.trim()).filter(Boolean);
+};
 
 // Reads AC settings reported on an infrared_ac device itself, if any.
 function acStateFromStatus(statusList) {
@@ -370,6 +376,22 @@ module.exports = handler(['GET'], async (req) => {
         ewDevices.push(Object.assign(m, { room: match ? match.name : '', roomId: match ? match.id : '' }));
       }
     } catch (e) { warnings.push('eWeLink: ' + (e.message || 'could not load devices')); }
+  }
+
+  // A guest only receives settings for their granted home(s) — never the
+  // host household's other homes, scenes or eWeLink assignments.
+  if (settings && req.user && req.user.guest) {
+    const keep = {};
+    for (const k of ['order', 'hidden', 'shown', 'split', 'hiddenChannels', 'floors', 'ewelinkHomes', 'appScenes', 'appAutos']) {
+      keep[k] = {};
+      for (const h of req.user.homes || []) {
+        if (settings[k] && settings[k][h] !== undefined) keep[k][h] = settings[k][h];
+      }
+    }
+    settings = Object.assign({}, keep, {
+      icons: settings.icons || {}, channelIcons: settings.channelIcons || {},
+      ewelinkRooms: settings.ewelinkRooms || {}
+    });
   }
 
   await flushPersisted();
