@@ -140,18 +140,18 @@ async function call(route, method, body, key, query, headers) {
   ok(!JSON.stringify(r.body).includes('secretBox'), 'account status has no secret material');
 
   const setupA = await call('account', 'POST',
-    { op: 'setup', clientId: 'clientA123456', secret: 'secret-A-plaintext', uid: 'uidA123', region: 'sg' }, A);
+    { op: 'setup', clientId: 'clientA123456', secret: 'secretAplaintext0123456789abcdef', uid: 'uidA123', region: 'sg' }, A);
   ok(setupA.status === 200 && setupA.body.homes[0].name === 'Home of uidA123', 'A setup tested live + saved');
   const setupB = await call('account', 'POST',
-    { op: 'setup', clientId: 'clientB123456', secret: 'secret-B-plaintext', uid: 'uidB123', region: 'eu' }, B);
+    { op: 'setup', clientId: 'clientB123456', secret: 'secretBplaintext0123456789abcdef', uid: 'uidB123', region: 'eu' }, B);
   ok(setupB.status === 200, 'B setup saved');
   ok(!JSON.stringify(setupA.body).includes('secret-A'), 'setup response never returns the secret');
 
   console.log('secret encryption at rest');
   const recA = kv.get('tenant:' + idA).value;
-  ok(recA.tuya.secretBox && recA.tuya.secretBox.ct !== 'secret-A-plaintext'
-     && !JSON.stringify(recA).includes('secret-A-plaintext'), 'stored secret is ciphertext, not plaintext');
-  ok(secrets.decrypt(recA.tuya.secretBox) === 'secret-A-plaintext', 'encrypt/decrypt round-trip');
+  ok(recA.tuya.secretBox && recA.tuya.secretBox.ct !== 'secretAplaintext0123456789abcdef'
+     && !JSON.stringify(recA).includes('secretAplaintext0123456789abcdef'), 'stored secret is ciphertext, not plaintext');
+  ok(secrets.decrypt(recA.tuya.secretBox) === 'secretAplaintext0123456789abcdef', 'encrypt/decrypt round-trip');
   const box = secrets.encrypt('hello');
   ok(box.ct !== 'hello' && secrets.decrypt(box) === 'hello', 'secrets module round-trip');
 
@@ -186,7 +186,7 @@ async function call(route, method, body, key, query, headers) {
   ok(kidLogin.status === 200 && kidLogin.body.user.name === 'Kid A', 'person signs in with household email + own password');
   r = await call('login', 'POST', { email: 'b@example.com', password: 'kid-a-password' });
   ok(r.status === 401, 'same person password does not work in household B');
-  r = await call('account', 'POST', { op: 'setup', clientId: 'clientX123456', secret: 'secret-X-12345', uid: 'uidX123', region: 'sg' }, kidLogin.body.token);
+  r = await call('account', 'POST', { op: 'setup', clientId: 'clientX123456', secret: 'secretX123450123456789abcdef0123', uid: 'uidX123', region: 'sg' }, kidLogin.body.token);
   ok(r.status === 403, 'person cannot change household Tuya config');
 
   console.log('config isolation');

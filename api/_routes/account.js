@@ -124,7 +124,7 @@ async function setup(req, body) {
   const region = String(body.region || '').trim().toLowerCase();
   const irHub = String(body.irHub || '').trim();
   if (!/^[A-Za-z0-9_-]{8,64}$/.test(clientId)) throw bad('That Access ID / Client ID doesn\'t look right.');
-  if (secret.length < 8 || secret.length > 128) throw bad('That Access Secret doesn\'t look right.');
+  if (secret.length !== 32) throw bad('That Access Secret is ' + secret.length + ' characters — Tuya Access Secrets are 32. Clear the field completely, then paste once.');
   if (!/^[A-Za-z0-9_-]{4,64}$/.test(uid)) throw bad('That UID doesn\'t look right.');
   if (!HOSTS[region]) throw bad('Pick your Tuya data center region.');
   if (irHub && !/^[A-Za-z0-9_,-]{4,200}$/.test(irHub)) throw bad('That IR hub device ID doesn\'t look right.');
