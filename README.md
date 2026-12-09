@@ -236,8 +236,14 @@ Secret is tested live, stored AES-256-GCM-encrypted, and never shown again.
 Each household is isolated server-side: own Tuya credentials, settings,
 People, activity, caches and automation state (`t:<householdId>:` keys). The
 original owner household is unchanged — env credentials, `APP_PASSWORD`
-sign-in (leave email blank), existing People and data, no migration. eWeLink
-remains owner-household-only in this version; public households are Tuya-only.
+sign-in (leave email blank), existing People and data, no migration. Each
+household can also link its own eWeLink account (Me → eWeLink) and Tapo
+account (Me → Tapo, 2.95.00): the sign-in is tested live, the password is
+stored encrypted, and unlinking deletes it. Tapo plugs/bulbs assigned to a
+home show as tiles and work in scenes/automations (unofficial TP-Link cloud;
+cameras, hubs and power strips aren't supported yet; accounts with
+two-factor authentication must turn it off to link, then back on). The owner
+household can set `TAPO_EMAIL`/`TAPO_PASSWORD` env instead.
 Household members sign in with the household email + their own People password.
 New households default to Normal (10 s) live updates to save quota.
 

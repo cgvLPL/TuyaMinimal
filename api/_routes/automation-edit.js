@@ -134,7 +134,7 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
   ]);
   // Automations involving eWeLink devices (2.93.36) can't run on Tuya's cloud:
   // they're stored in settings and evaluated by the auto-run endpoint instead.
-  const ewInvolved = payload.conditions.some((c) => String(c.entity_id).startsWith('ew-')) || hasEw(payload.actions);
+  const ewInvolved = payload.conditions.some((c) => /^(ew|tp)-/.test(String(c.entity_id))) || hasEw(payload.actions);
   if (ewInvolved) {
     if (!store.enabled()) throw new TuyaError('eWeLink automations need storage. See the README section "Sync and users".', 'no_storage', 503);
     const WX_CODES = ['sunsetrise', 'temp', 'humidity', 'condition', 'windSpeed', 'pm25', 'aqi'];

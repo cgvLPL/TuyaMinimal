@@ -9,6 +9,7 @@ const crypto = require('crypto');
 const { call, config, TuyaError } = require('../_lib/tuya');
 const { handler } = require('../_lib/http');
 const ew = require('../_lib/ewelink');
+const tp = require('../_lib/tapo');
 const store = require('../_lib/store');
 const { homeLocation } = require('../_lib/location');
 const { ewDelayPlan, ewToAutoAction } = require('../_lib/rules');
@@ -165,7 +166,7 @@ async function runHousehold() {
   const tuyaIds = new Set(), ewIds = new Set();
   for (const a of autos) for (const c of a.conditions || []) {
     if (Number(c.entity_type) !== 1) continue;
-    (String(c.entity_id).startsWith('ew-') ? ewIds : tuyaIds).add(String(c.entity_id));
+    (/^(ew|tp)-/.test(String(c.entity_id)) ? ewIds : tuyaIds).add(String(c.entity_id));
   }
   const states = {};
   if (tuyaIds.size) {
@@ -179,11 +180,18 @@ async function runHousehold() {
     }
   }
   if (ewIds.size) {
-    const things = await ew.getAllThings();
-    for (const t of things || []) {
-      const id = 'ew-' + t.deviceid;
-      if (ewIds.has(id)) states[id] = ew.switchStatus(t.params, ew.channelCap(t.uiid));
-    }
+    try {
+      const things = await ew.getAllThings();
+      for (const t of things || []) {
+        const id = 'ew-' + t.deviceid;
+        if (ewIds.has(id)) states[id] = ew.switchStatus(t.params, ew.channelCap(t.uiid));
+      }
+    } catch (e) { /* eWeLink states just aren't refreshed this run */ }
+    try {
+      for (const d of await tp.getAllDevices()) {
+        if (ewIds.has(d.id)) states[d.id] = d.status;
+      }
+    } catch (e) { /* Tapo states just aren't refreshed this run */ }
   }
 
   // Home locations, resolved lazily (only homes whose automations need the sun).
@@ -232,9 +240,14 @@ async function runHousehold() {
   let settingsDirty = false;
 
   async function runEwAssigned(actions, homeId) {
-    const assigned = new Set(((settings.ewelinkHomes || {})[homeId]) || []);
-    const r = await ew.runActions((actions || []).filter((a) => assigned.has(a.deviceId)));
-    return (r && r.failed) || [];
+    const assigned = new Set([
+      ...(((settings.ewelinkHomes || {})[homeId]) || []),
+      ...(((settings.tapoHomes || {})[homeId]) || [])
+    ]);
+    const mine = (actions || []).filter((a) => assigned.has(a.deviceId));
+    const r1 = await ew.runActions(mine.filter((a) => String(a.deviceId).startsWith('ew-')));
+    const r2 = await tp.runActions(mine.filter((a) => String(a.deviceId).startsWith('tp-')));
+    return [...((r1 && r1.failed) || []), ...((r2 && r2.failed) || [])];
   }
   // Same logic as scene.js: app scenes run their eWeLink actions here; Tuya
   // scenes trigger on Tuya's cloud, then the stored eWeLink overlay runs here.
@@ -251,7 +264,7 @@ async function runHousehold() {
     const plan = ewDelayPlan(overlay);
     const failed = await runEwAssigned(plan.now, homeId);
     if (plan.later.length) {
-      const assigned = new Set(((settings.ewelinkHomes || {})[homeId]) || []);
+      const assigned = new Set([...(((settings.ewelinkHomes || {})[homeId]) || []), ...(((settings.tapoHomes || {})[homeId]) || [])]);
       for (const g of plan.later) {
         const mine = g.entries.filter((a) => assigned.has(a.deviceId));
         for (const a of g.entries) if (!assigned.has(a.deviceId)) failed.push(a.deviceId);
@@ -301,7 +314,8 @@ async function runHousehold() {
           const commands = Object.entries(props).map(([code, value]) => ({ code, value }));
           await call('POST', `/v1.0/devices/${a.entity_id}/commands`, { commands });
         } else if (a.action_executor === 'ewIssue') {
-          const r = await ew.runActions([{ deviceId: a.entity_id, props: a.executor_property || {} }]);
+          const runner = String(a.entity_id).startsWith('tp-') ? tp : ew;
+          const r = await runner.runActions([{ deviceId: a.entity_id, props: a.executor_property || {} }]);
           if (r && r.failed && r.failed.length) failures.push({ executor: a.action_executor, entity_id: a.entity_id });
         } else if (a.action_executor === 'ruleTrigger') {
           const failed = await runSceneActions(a.entity_id, homeId, autoName);

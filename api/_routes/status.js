@@ -8,6 +8,7 @@ const { handler } = require('../_lib/http');
 const access = require('../_lib/access');
 const { cached } = require('../_lib/cache');
 const ew = require('../_lib/ewelink');
+const tp = require('../_lib/tapo');
 
 // Every open screen polls this. Within a couple of seconds they all share one Tuya call.
 const STATUS_TTL = 2500;
@@ -43,6 +44,15 @@ module.exports = handler(['GET'], async (req) => {
       devices[id] = { online: !!t.online, status: ew.switchStatus(t.params, ew.channelCap(t.uiid)) };
     }
   } catch (e) { /* eWeLink just isn't refreshed this time */ }
+
+  // Tapo devices (2.95.00): cached device list (30 s), same wanted-only rule.
+  try {
+    for (const d of await tp.getAllDevices()) {
+      if (!d.supported) continue;
+      if (wanted.size && !wanted.has(d.id)) continue;
+      devices[d.id] = { online: d.online, status: d.status };
+    }
+  } catch (e) { /* Tapo just isn't refreshed this time */ }
 
   const irac = {};
   const pairs = String((req.query && req.query.ir) || '').split(',').map((x) => x.split(':'))

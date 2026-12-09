@@ -70,6 +70,7 @@ async function requireDevicesInHome(user, homeId, deviceIds) {
   try {
     const settings = await require('./store').getJSON('settings', {});
     for (const id of ((settings.ewelinkHomes || {})[homeId] || [])) allowed.add(String(id));
+    for (const id of ((settings.tapoHomes || {})[homeId] || [])) allowed.add(String(id));
   } catch (e) { /* no settings: no eWeLink device is assigned here */ }
   for (const id of wanted) {
     if (!allowed.has(id)) {

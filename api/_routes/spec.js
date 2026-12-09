@@ -5,6 +5,7 @@ const { handler, requireId } = require('../_lib/http');
 const access = require('../_lib/access');
 const store = require('../_lib/store');
 const ew = require('../_lib/ewelink');
+const tp = require('../_lib/tapo');
 
 function parse(values) {
   if (!values) return {};
@@ -45,6 +46,26 @@ module.exports = handler(['GET'], async (req) => {
       if (t) for (const c of Object.keys(ew.switchStatus(t.params, ew.channelCap(t.uiid)))) codes[c] = { type: 'Boolean' };
     } catch (e) { /* names still work without codes */ }
     return { deviceId, category: 'cz', codes, writable: Object.keys(codes), names };
+  }
+  if (deviceId.startsWith('tp-')) {
+    const settings = store.enabled() ? await store.getJSON('settings', { icons: {} }) : {};
+    const homes = settings.tapoHomes || {};
+    const ok = Object.keys(homes).some((h) => Array.isArray(homes[h]) && homes[h].includes(deviceId) && access.homeAllowed(req.user, h));
+    if (!ok) throw new TuyaError('You don\'t have access to this device.', 'forbidden', 403);
+    const names = (settings.tapoNames && settings.tapoNames[deviceId]) || {};
+    let codes = {}, category = 'cz';
+    try {
+      const d = (await tp.getAllDevices()).find((x) => x.id === deviceId);
+      if (d) {
+        category = d.category;
+        for (const c of Object.keys(d.status)) {
+          codes[c] = c === 'cur_power' ? { type: 'Integer', scale: 1 }
+            : /^(bright|temp)_value/.test(c) ? { type: 'Integer', min: c.startsWith('bright') ? 10 : 0, max: 1000, scale: 0, step: 1 }
+            : { type: typeof d.status[c] === 'boolean' ? 'Boolean' : 'String' };
+        }
+      }
+    } catch (e) { /* names still work without codes */ }
+    return { deviceId, category, codes, writable: Object.keys(codes).filter((c) => c !== 'cur_power'), names };
   }
   await access.requireDevice(req.user, deviceId);
   const r = await call('GET', `/v1.0/devices/${deviceId}/specifications`);

@@ -4,6 +4,7 @@ const { handler, requireId } = require('../_lib/http');
 const access = require('../_lib/access');
 const activity = require('../_lib/activity');
 const ew = require('../_lib/ewelink');
+const tp = require('../_lib/tapo');
 const store = require('../_lib/store');
 
 const CODE = /^[a-z0-9_]{1,48}$/;
@@ -26,6 +27,24 @@ module.exports = handler(['POST'], async (req, body) => {
     } catch (e) { if (e && e.status === 403) throw e; }
     if (!assignedHome) throw new TuyaError('That eWeLink device is not assigned to one of your homes.', 'forbidden', 403);
     await ew.setStatus(deviceId.slice(3), params);
+    await activity.log(req, { kind: 'device', homeId: assignedHome,
+      text: activity.describe(commands, activity.deviceName(deviceId, body.name)) });
+    return { ok: true, deviceId, result: 'ok', commands };
+  }
+  // Tapo devices (2.95.00): tp-<deviceid>, same home-assignment rule as eWeLink.
+  if (deviceId.startsWith('tp-')) {
+    const commands = Array.isArray(body.commands) ? body.commands : [];
+    const params = tp.commandParams(commands);
+    if (!params) throw new TuyaError('That command isn\'t supported for Tapo devices.', 'bad_request', 400);
+    let assignedHome = null;
+    try {
+      const s = await store.getJSON('settings', { icons: {} });
+      for (const [homeId, ids] of Object.entries((s && s.tapoHomes) || {})) {
+        if (Array.isArray(ids) && ids.includes(deviceId)) { await access.requireHome(req.user, homeId); assignedHome = homeId; break; }
+      }
+    } catch (e) { if (e && e.status === 403) throw e; }
+    if (!assignedHome) throw new TuyaError('That Tapo device is not assigned to one of your homes.', 'forbidden', 403);
+    await tp.setStatus(deviceId.slice(3), params);
     await activity.log(req, { kind: 'device', homeId: assignedHome,
       text: activity.describe(commands, activity.deviceName(deviceId, body.name)) });
     return { ok: true, deviceId, result: 'ok', commands };

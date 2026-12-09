@@ -2,6 +2,10 @@
 
 Newest first. The same list is in the app under **Me → About → Version**.
 
+## 2.95.00
+
+- Tapo (TP-Link) integration, per-household like eWeLink: Me → Tapo link form (email/password, login + device list tested live before saving, password AES-256-GCM-encrypted on the tenant record, unlink wipes login + session; owner household via TAPO_EMAIL/TAPO_PASSWORD env or a saved session). Unofficial TP-Link V2 account cloud (protocol verified against piekstra/tplink-cloud-api 5.2.2): regional discovery, HMAC-SHA1-signed requests, plaintext device passthrough, private-CA TLS via bundled TP-Link CA chain + node:https. Devices assigned per home (settings.tapoHomes) merge into state as plug (`cz`) / bulb (`dj`) tiles with Tuya-style status (switch_1/cur_power, switch_led/bright_value_v2/temp_value_v2/colour_data_v2); P110/P115 energy via get_energy_usage. Scenes/automations: Tapo actions ride the ewIssue overlay (brightness/colour-temp/colour allowed), guest-admin cross-home restrictions apply, guests can't manage the Tapo link. Cameras, hubs and power strips (child outlets) are listed as not supported yet and never show as tiles. MFA accounts get a clear error (disable 2FA to link, re-enable after). Device list + info cached 30 s per household.
+
 ## 2.94.02
 
 - Fix: custom photo background only showed on the main (Devices) screen. In standalone mode, scrolling pages (Scenes, Me, …) paint the wallpaper on `body::before` (2.93.17) with per-preset rules; the uploaded photo (`data-bg="photo"`) had no rule there, so it fell back to black off the locked Devices page. Added `photo`/`custom` rules using `var(--kbg-img)` to the scrolling-page layer, plus the missing `html[data-bg="custom"]::before`/dim rules for the wall-tablet custom wallpaper.

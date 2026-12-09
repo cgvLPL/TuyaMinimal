@@ -4,6 +4,7 @@
 
   // Shown in Me > About > Version, newest first. Add an entry with every release.
   const CHANGELOG = [
+    {"v": "2.95.00", "items": ["Tapo support: link your TP-Link account in Me > Tapo — the sign-in is tested before saving, the password is stored encrypted, and unlinking deletes it. Tapo plugs and bulbs show in the home you assign them to, with brightness, colour and energy where the device supports it, and they work in scenes and automations. Cameras aren't supported yet."]},
     {"v": "2.94.02", "items": ["Your uploaded background photo now shows on every page — Scenes, Me and the other scrolling pages too, not just the main screen."]},
     {"v": "2.94.01", "items": ["Your own background photo: Me > Appearance > Background now has Your photo — pick any picture from this device and it becomes the app background, dimmed like the built-in photos so text stays readable. It is kept only on this device; choose another photo or remove it anytime in the same picker."]},
     {"v": "2.94.00", "items": ["Home now supports many households: anyone can create an account with email and password and control only their own home. The original household keeps working exactly as before.", "New households connect their own Tuya Cloud project in a setup wizard that tests the credentials live before saving; the Access Secret is stored encrypted and never shown again.", "Each household can link its own eWeLink account in Me > eWeLink — the login is tested before saving, the password is stored encrypted, and unlinking deletes it. eWeLink devices show in the home you assign them to and work in scenes and automations.", "Me > Account lets a household change its Tuya connection and password, or delete the household and everything stored for it. Privacy policy and terms pages are linked from sign-up and Account.", "Sign-up has a bot check and rate limits, and new households refresh live updates every 10 seconds by default to save their Tuya API allowance.", "Share a home with another account: in Me > People, invite them by email to one home and choose their power there — member or admin. They keep their own household, accept in Me > Account, and the shared home sits next to their own in the home picker. Remove a guest anytime; guests can leave too."]},
@@ -1204,6 +1205,8 @@
     hiddenChannels: (() => { try { return JSON.parse(store.get('hiddenChannels') || '{}') || {}; } catch (e) { return {}; } })(),  // homeId -> ['deviceId:switch_1', ...] single switches hidden from Home
     ewelinkHomes: (() => { try { return JSON.parse(store.get('ewelinkHomes') || '{}') || {}; } catch (e) { return {}; } })(),  // homeId -> ['ew-<deviceid>', ...] eWeLink devices assigned to each home
     ewelink: null,      // { linked, appConfigured, devices } | 'loading' — eWeLink link state for Me > eWeLink
+    tapoHomes: (() => { try { return JSON.parse(store.get('tapoHomes') || '{}') || {}; } catch (e) { return {}; } })(),  // homeId -> ['tp-<deviceid>', ...]
+    tapo: null,         // { linked, appConfigured, email, devices } | 'loading' — Tapo link state for Me > Tapo
     reorder: false,       // true while arranging device cards
     icons: readIcons(),  // deviceId -> icon key, saved on this device
     channelIcons: readChannelIcons(),  // 'deviceId:switch_N' -> icon key, per switch of a split device
@@ -1291,7 +1294,7 @@
     if (h === 'scenes' || h === 'me') return { view: h };
     return { view: 'devices' };
   }
-  const ME_PAGES = ['people', 'appearance', 'settings', 'about', 'attention', 'floors', 'ewelink', 'account', 'admin'];
+  const ME_PAGES = ['people', 'appearance', 'settings', 'about', 'attention', 'floors', 'ewelink', 'tapo', 'account', 'admin'];
   function inEditor() { const v = route().view; return v === 'scene-edit' || v === 'auto-edit'; }
   function go(hash) {
     if (location.hash === '#' + hash) render(); else location.hash = hash;
@@ -1322,7 +1325,7 @@
     // Account/People/eWeLink always act on your OWN household, even while a
     // shared home is selected.
     const base = path.split('?')[0];
-    if (isSharedSelected() && !['account', 'users', 'ewelink', 'logout', 'login'].includes(base)) {
+    if (isSharedSelected() && !['account', 'users', 'ewelink', 'tapo', 'logout', 'login'].includes(base)) {
       headers['x-home-tenant'] = S.homeTenant;
     }
     if (opts.body) headers['Content-Type'] = 'application/json';
@@ -1456,6 +1459,9 @@
       if (data.settings && data.settings.ewelinkHomes && data.homeId && Array.isArray(data.settings.ewelinkHomes[data.homeId])) {
         S.ewelinkHomes = Object.assign({}, S.ewelinkHomes, { [data.homeId]: data.settings.ewelinkHomes[data.homeId] }); store.set('ewelinkHomes', JSON.stringify(S.ewelinkHomes));
       }
+      if (data.settings && data.settings.tapoHomes && data.homeId && Array.isArray(data.settings.tapoHomes[data.homeId])) {
+        S.tapoHomes = Object.assign({}, S.tapoHomes, { [data.homeId]: data.settings.tapoHomes[data.homeId] }); store.set('tapoHomes', JSON.stringify(S.tapoHomes));
+      }
       if (data.homeId) { S.homeId = data.homeId; store.set('homeId', data.homeId); }
       loadWeather();
       prefetchLightSpecs();
@@ -1500,7 +1506,7 @@
   function prefetchLightSpecs() {
     if (!S.data) return;
     for (const d of S.data.devices) {
-      if ((kindOf(d) === 'light' || kindOf(d) === 'multi' || isReadingDevice(d) || hasEnergy(d)) && !S.specs[d.id] && (d.online || d.ew)) loadSpec(d.id, true);
+      if ((kindOf(d) === 'light' || kindOf(d) === 'multi' || isReadingDevice(d) || hasEnergy(d)) && !S.specs[d.id] && (d.online || d.ew || d.tp)) loadSpec(d.id, true);
     }
   }
   async function loadSpec(id, quiet) {
@@ -1615,6 +1621,30 @@
       setEwelinkHome.t = setTimeout(async () => {
         try {
           for (const h of Object.keys(S.ewelinkHomes)) await api('settings', { method: 'POST', body: { ewelinkHomes: { homeId: h, ids: S.ewelinkHomes[h] } } });
+          refresh({ silent: true, fresh: true });
+        } catch (e) { toast('The home is saved on this device but couldn\'t sync.'); }
+      }, 600);
+    }
+    render();
+  }
+
+  // Tapo home assignment (2.95.00), same shape as eWeLink above.
+  function tapoHomeOf(id) {
+    for (const [homeId, ids] of Object.entries(S.tapoHomes || {})) if (Array.isArray(ids) && ids.includes(id)) return homeId;
+    return '';
+  }
+  function setTapoHome(id, homeId) {
+    if (tapoHomeOf(id) === homeId) return;
+    const next = Object.assign({}, S.tapoHomes);
+    for (const h of Object.keys(next)) next[h] = (next[h] || []).filter((x) => x !== id);
+    if (homeId) next[homeId] = Array.from(new Set([...(next[homeId] || []), id]));
+    S.tapoHomes = next;
+    store.set('tapoHomes', JSON.stringify(S.tapoHomes));
+    if (S.mode === 'demo' || (S.sync && S.mode === 'live')) {
+      clearTimeout(setTapoHome.t);
+      setTapoHome.t = setTimeout(async () => {
+        try {
+          for (const h of Object.keys(S.tapoHomes)) await api('settings', { method: 'POST', body: { tapoHomes: { homeId: h, ids: S.tapoHomes[h] } } });
           refresh({ silent: true, fresh: true });
         } catch (e) { toast('The home is saved on this device but couldn\'t sync.'); }
       }, 600);
@@ -4545,7 +4575,7 @@
     // Tap the icon to change that switch's own icon; tap the name to rename it.
     const key = d.id + ':' + code;
     return '<div class="list-row ch-row"><button class="ch-icon icon-dot sm" data-act="icon-open-ch" data-id="' + esc(d.id) + '" data-code="' + esc(code) + '" data-key="ic-' + rk + '" aria-label="Change icon for ' + esc(name) + '">' + channelIconHtml(d, code, 18, true) + '</button>' +
-      '<button class="ch-name" data-act="rename" data-id="' + esc(d.id) + '" data-code="' + esc(code) + '" data-key="rn-edit-' + rk + '" aria-label="Rename ' + esc(name) + '"' + ((d.online || d.ew) ? '' : ' disabled') + '>' +
+      '<button class="ch-name" data-act="rename" data-id="' + esc(d.id) + '" data-code="' + esc(code) + '" data-key="rn-edit-' + rk + '" aria-label="Rename ' + esc(name) + '"' + ((d.online || d.ew || d.tp) ? '' : ' disabled') + '>' +
       '<span class="label">' + esc(name) + '</span><span class="value icon-value">' + icon('pencil', 16) + '</span></button></div>' +
       (S.iconPickingCh === key ? iconSection(d, '-' + d.id + '-' + code, code) : '');
   }
@@ -4780,7 +4810,7 @@
     const hideHero = coveredByControl || (settingsOnly && k === 'sensor' && d.online);   // the sensor's rows below say the same
     if (hideHero) hero = '';
     const rows = [];
-    const nameRows = k === 'multi' && (d.online || d.ew) ? (ch ? [ch] : channelCodes(d)).map((c) => channelRow(d, c, sfx)) : [];
+    const nameRows = k === 'multi' && (d.online || d.ew || d.tp) ? (ch ? [ch] : channelCodes(d)).map((c) => channelRow(d, c, sfx)) : [];
     if (k === 'multi') {
       rows.push('<div class="list-row"><span class="label" id="split-label">Separate tiles</span>' +
         '<button class="switch" role="switch" aria-checked="' + isSplit(d) + '" aria-labelledby="split-label" data-act="split" data-id="' + esc(d.id) + '" data-key="split-' + esc(d.id) + '"><span class="knob"></span></button></div>');
@@ -4828,10 +4858,10 @@
       (hideHero ? '' : '<div class="hero">' + (photoOf(d) && !ch && hero.indexOf('<div class="td') === -1 ? '<div class="hero-photo ' + (on && d.online ? 'lit' : 'dim') + '" style="--glow-color:' + photoGlow(d) + '">' + photoImg(photoOf(d)) + '</div>' : '') + hero + '</div>') +
       (nameRows.length ? '<h3 class="section-title">Switch names</h3><div class="list names-list">' + nameRows.join('') + '</div>' : '') +
       '<div class="list">' + rows.join('') + '</div>' +
-      (d.online && !d.ew ? timerSection(d) : '') +
+      (d.online && !d.ew && !d.tp ? timerSection(d) : '') +
       (d.online ? energySection(d) : '') +
       (d.online ? lockSection(d) : '') +
-      (d.online && !d.ew ? firmwareSection(d) : '') +
+      (d.online && !d.ew && !d.tp ? firmwareSection(d) : '') +
       '</div>';
   }
 
@@ -5629,7 +5659,7 @@
         if (!d) return 'Remove the device that\'s no longer in this home.';
         if (!Object.keys(it.props).length) return 'Choose what ' + d.name + ' should do.';
         if (d.ir && d.ir.ac && typeof it.props.T === 'number') it.props.T = clamp(it.props.T, acBrandMin(d.ir.brand), 30);
-        out.push({ action_executor: (d.ew || String(d.id).startsWith('ew-')) ? 'ewIssue' : 'dpIssue', entity_id: d.id, executor_property: it.props });
+        out.push({ action_executor: (d.ew || d.tp || /^(ew|tp)-/.test(String(d.id))) ? 'ewIssue' : 'dpIssue', entity_id: d.id, executor_property: it.props });
       }
     }
     return out;
@@ -6957,6 +6987,79 @@ function kClockPicker() {
     return html;
   }
 
+  // ---------- Tapo (2.95.00) ----------
+  async function loadTapo() {
+    if (S.tapo === 'loading') return;
+    S.tapo = 'loading'; render();
+    try {
+      const st = await api('tapo');
+      const devs = st.linked ? await api('tapo', { method: 'POST', body: { action: 'devices' } }) : { devices: [] };
+      S.tapo = { linked: !!st.linked, appConfigured: !!st.appConfigured, email: st.email || null, tenant: !!st.tenant, devices: devs.devices || [] };
+    } catch (e) {
+      S.tapo = { linked: false, appConfigured: false, devices: [], error: e.message };
+      toast('Couldn\'t load Tapo: ' + e.message);
+    }
+    render();
+  }
+  async function tapoUnlink() {
+    if (!S.tapoUnlinkArmed) {
+      S.tapoUnlinkArmed = true; render();
+      setTimeout(() => { if (S.tapoUnlinkArmed) { S.tapoUnlinkArmed = false; render(); } }, 4000);
+      return;
+    }
+    S.tapoUnlinkArmed = false;
+    try {
+      await api('tapo', { method: 'POST', body: { action: 'unlink' } });
+      toast('Tapo unlinked');
+      S.tapo = null; loadTapo();
+    } catch (e) { toast(e.message); render(); }
+  }
+  function tapoView() {
+    const data = S.data;
+    let html = subHead('Me', 'Tapo', 'me', 'tapo-back');
+    if (!S.tapo || S.tapo === 'loading') {
+      if (S.tapo !== 'loading') loadTapo();
+      return html + loadingView();
+    }
+    const tp = S.tapo;
+    if (tp.error) {
+      html += noteBelow('Tapo couldn\'t be reached: ' + esc(tp.error));
+      html += '<div class="list"><button class="list-row" data-act="tapo-retry" data-key="tapo-retry"><span class="label">Try again</span>' + icon('chevron', 16) + '</button></div>';
+      return html;
+    }
+    if (!tp.linked) {
+      html += '<form class="user-form" data-act="tapo-link-form">' +
+        '<div class="field"><label for="tp-email">TP-Link email</label><input id="tp-email" name="email" type="email" autocomplete="email" data-key="tp-email"></div>' +
+        '<div class="field"><label for="tp-pw">TP-Link password</label><input id="tp-pw" name="password" type="password" autocomplete="current-password" data-key="tp-pw"></div>' +
+        (S.gateError ? '<p class="gate error">' + esc(S.gateError) + '</p>' : '') +
+        '<button class="btn" type="submit" data-key="tp-link-save"' + (S.accountBusy ? ' disabled' : '') + '>' + (S.accountBusy ? 'Signing in to Tapo…' : 'Link account') + '</button></form>';
+      html += noteBelow('Signs in to TP-Link\'s cloud and tests it before saving. Your password is stored encrypted and never shown. Plugs and bulbs you assign to a home show there as tiles and work in scenes and automations. Cameras aren\'t supported yet.');
+      return html;
+    }
+    html += '<div class="list"><div class="list-row"><span class="label">Account linked</span><span class="value">' + esc(tp.email || 'Tapo') + '</span></div>' +
+      '<button class="list-row" data-act="tapo-unlink" data-key="tapo-unlink"><span class="label">' + (S.tapoUnlinkArmed ? 'Tap again to unlink' : 'Unlink account') + '</span>' + icon('chevron', 16) + '</button></div>';
+    const homes = (data && data.homes) || [];
+    if (!tp.devices.length) {
+      html += noteBelow('No Tapo devices found in this account yet. Pair one in the Tapo app and it shows here.');
+      return html;
+    }
+    html += '<h2 class="section-title">Devices</h2><div class="list">' + tp.devices.map((d) => {
+      if (!d.supported) {
+        return '<div class="list-row" data-key="tp-' + esc(d.id) + '"><span class="label">' + esc(d.name) +
+          '<span class="floor-count">' + esc(d.product || '') + ' · not supported yet</span></span></div>';
+      }
+      const cur = tapoHomeOf(d.id);
+      return '<div class="list-row" data-key="tp-' + esc(d.id) + '"><span class="label">' + esc(d.name) +
+        '<span class="floor-count">' + (d.online ? 'Online' : 'Offline') + (d.product ? ' · ' + esc(d.product) : '') + '</span></span>' +
+        '<select data-act="tapo-home" data-id="' + esc(d.id) + '" aria-label="Home for ' + esc(d.name) + '">' +
+        '<option value=""' + (cur ? '' : ' selected') + '>Not in a home</option>' +
+        homes.map((h) => '<option value="' + esc(h.id) + '"' + (cur === h.id ? ' selected' : '') + '>' + esc(h.name) + '</option>').join('') +
+        '</select></div>';
+    }).join('') + '</div>';
+    html += noteBelow('Each device shows in the home you pick. Tapo devices work in scenes and automations from this app.');
+    return html;
+  }
+
   function meView() {
     const data = S.data;
     const live = S.mode === 'live';
@@ -6984,6 +7087,7 @@ function kClockPicker() {
     }
     html += chevRow('tab', 'icons', 'icons-open', 'Device icons', '');
     html += chevRow('tab', 'ewelink', 'ewelink-open', 'eWeLink', S.ewelink && S.ewelink !== 'loading' ? (S.ewelink.linked ? 'Linked' : 'Not linked') : '');
+    html += chevRow('tab', 'tapo', 'tapo-open', 'Tapo', S.tapo && S.tapo !== 'loading' ? (S.tapo.linked ? 'Linked' : 'Not linked') : '');
     if (isOperator()) {
       html += chevRow('tab', 'admin', 'admin-open', 'Admin',
         S.adminSignupPaused ? 'Sign-ups paused'
@@ -7714,6 +7818,8 @@ function kClockPicker() {
       mainHtml = floorsView();
     } else if (r.view === 'ewelink') {
       mainHtml = ewelinkView();
+    } else if (r.view === 'tapo') {
+      mainHtml = tapoView();
     } else if (r.view === 'account') {
       mainHtml = accountView();
     } else if (r.view === 'admin') {
@@ -8250,6 +8356,8 @@ function kClockPicker() {
       case 'ewelink-link': ewelinkLink(); break;
       case 'ewelink-unlink': ewelinkUnlink(); break;
       case 'ewelink-retry': S.ewelink = null; loadEwelink(); break;
+      case 'tapo-unlink': tapoUnlink(); break;
+      case 'tapo-retry': S.tapo = null; loadTapo(); break;
       case 'invite-accept': case 'invite-decline': case 'invite-leave': {
         const act = el.dataset.act;
         if (act === 'invite-leave' && S.leaveArmed !== id) {
@@ -8457,6 +8565,7 @@ function kClockPicker() {
       return;
     }
     if (act === 'ewelink-home') { setEwelinkHome(el.dataset.id, el.value); return; }
+    if (act === 'tapo-home') { setTapoHome(el.dataset.id, el.value); return; }
     const d = el.dataset.id ? findDevice(el.dataset.id) : null;
     if (LIVE_PREFIX[act]) S.dragging = false;
     if (['hue', 'sat', 'cbright'].includes(act)) {
@@ -8539,6 +8648,17 @@ function kClockPicker() {
         await api('ewelink', { method: 'POST', body: { action: 'link', email: form.elements.email.value.trim(), password: form.elements.password.value, countryCode: form.elements.countryCode.value.trim() } });
         toast('eWeLink linked');
         S.ewelink = null; loadEwelink();
+      } catch (err) { S.gateError = err.message; }
+      S.accountBusy = false; render();
+      return;
+    }
+    if (form.dataset.act === 'tapo-link-form') {
+      e.preventDefault();
+      S.accountBusy = true; S.gateError = ''; render();
+      try {
+        await api('tapo', { method: 'POST', body: { action: 'link', email: form.elements.email.value.trim(), password: form.elements.password.value } });
+        toast('Tapo linked');
+        S.tapo = null; loadTapo();
       } catch (err) { S.gateError = err.message; }
       S.accountBusy = false; render();
       return;
@@ -9179,6 +9299,8 @@ function kClockPicker() {
         { id: 'dev6', name: 'Porch camera', category: 'sp', product: 'Outdoor camera', online: true, room: 'Hallway', status: {} },
         { id: 'dev10', name: 'Garage plug', category: 'cz', product: 'Smart plug', online: false, room: '', status: { switch_1: false } },
         { id: 'ew-1000000001', name: 'USB Adapter', category: 'cz', product: 'Smatrul USB adapter', online: true, room: 'Living room', status: { switch_1: false, switch_2: true }, ew: true },
+        { id: 'tp-2000000001', name: 'Desk plug', category: 'cz', product: 'Tapo P110', online: true, room: 'Living room', status: { switch_1: true, cur_power: 421 }, tp: true, kind: 'plug', supported: true },
+        { id: 'tp-2000000002', name: 'Reading bulb', category: 'dj', product: 'Tapo L530', online: true, room: 'Bedroom', status: { switch_led: true, work_mode: 'colour', bright_value_v2: 700, colour_data_v2: { h: 32, s: 800, v: 700 } }, tp: true, kind: 'light', supported: true },
         { id: 'ir1', name: 'Study AC', category: 'infrared_ac', product: 'IR remote', online: true, room: 'Bedroom', status: {}, ir: { hub: 'hub1', categoryId: 5, ac: true, brand: 'Daikin', state: { power: false, mode: 0, temp: 24, wind: 0 } } },
         { id: 'ir2', name: 'Living room TV', category: 'infrared_tv', product: 'IR remote', online: true, room: 'Living room', status: {}, ir: { hub: 'hub1', categoryId: 2, ac: false, brand: 'Samsung' } },
         { id: 'bh1', home: 'h2', name: 'Patio lights', category: 'dj', product: 'Smart bulb', online: true, room: 'Patio', status: { switch_led: true, work_mode: 'white', bright_value_v2: 600, temp_value_v2: 0 } },
@@ -9229,6 +9351,7 @@ function kClockPicker() {
     const names = { dev12: { switch_1: 'Monitor', switch_2: 'Laptop charger' } };
     const demoIcons = { dev2: 'photocolumn', dev11: 'photodonut', dev8: 'phototable' };
     const demoEwelinkHomes = { h1: ['ew-1000000001'] };  // eWeLink devices assigned to each demo home
+    const demoTapoHomes = { h1: ['tp-2000000001', 'tp-2000000002'] };
     const demoTimers = {};
     const demoAct = [
       { at: Date.now() - 5 * 60000, who: 'Sam', text: 'turned off Kettle plug', home: true },
@@ -9247,7 +9370,7 @@ function kClockPicker() {
         const homeId = db.homes.some((h) => m && h.id === decodeURIComponent(m[1])) ? decodeURIComponent(m[1]) : 'h1';
         const out = clone(db);
         out.homeId = homeId;
-        out.devices = out.devices.filter((d) => d.id.startsWith('ew-') ? (demoEwelinkHomes[homeId] || []).includes(d.id) : (d.home || 'h1') === homeId);
+        out.devices = out.devices.filter((d) => d.id.startsWith('ew-') ? (demoEwelinkHomes[homeId] || []).includes(d.id) : d.id.startsWith('tp-') ? (demoTapoHomes[homeId] || []).includes(d.id) : (d.home || 'h1') === homeId);
         out.rooms = homeId === 'h1' ? db.rooms : ['Patio', 'Garden'];
         // Demo rooms get stable ids, like the live state response's roomList.
         out.roomList = out.rooms.map((name, i) => ({ id: 'demo-' + (i + 1), name }));
@@ -9256,7 +9379,7 @@ function kClockPicker() {
         out.scenes.forEach((x) => { x.actions = (x.steps || []).length; });
         out.me = { id: 'owner', name: 'Owner', role: 'admin', owner: true };
         out.sync = true;
-        out.settings = { icons: Object.assign({}, demoIcons), ewelinkHomes: { [homeId]: (demoEwelinkHomes[homeId] || []).slice() } };
+        out.settings = { icons: Object.assign({}, demoIcons), ewelinkHomes: { [homeId]: (demoEwelinkHomes[homeId] || []).slice() }, tapoHomes: { [homeId]: (demoTapoHomes[homeId] || []).slice() } };
         out.at = Date.now();
         return out;
       }
@@ -9383,11 +9506,23 @@ function kClockPicker() {
         }
         return { linked: true, appConfigured: true };
       }
+      if (path === 'tapo') {
+        if (opts && opts.method === 'POST' && b.action === 'devices') {
+          return { devices: db.devices.filter((x) => x.id.startsWith('tp-')).map((x) => ({ id: x.id, name: x.name, online: x.online, product: x.product, kind: x.kind, supported: true, homeId: Object.keys(demoTapoHomes).find((h) => (demoTapoHomes[h] || []).includes(x.id)) || null })) };
+        }
+        if (opts && opts.method === 'POST' && b.action === 'link') return { ok: true, linked: true, email: b.email };
+        if (opts && opts.method === 'POST' && b.action === 'unlink') return { ok: true };
+        return { linked: true, appConfigured: true, email: 'demo@example.com' };
+      }
       if (path === 'settings') {
         Object.entries((b.icons) || {}).forEach(([k, v]) => { if (v === null) delete demoIcons[k]; else demoIcons[k] = v; });
         if (b.ewelinkHomes && typeof b.ewelinkHomes === 'object') {
           const h = b.ewelinkHomes, ids = Array.isArray(h.ids) ? h.ids.slice() : [];
           if (ids.length) demoEwelinkHomes[h.homeId] = ids; else delete demoEwelinkHomes[h.homeId];
+        }
+        if (b.tapoHomes && typeof b.tapoHomes === 'object') {
+          const h = b.tapoHomes, ids = Array.isArray(h.ids) ? h.ids.slice() : [];
+          if (ids.length) demoTapoHomes[h.homeId] = ids; else delete demoTapoHomes[h.homeId];
         }
         return { icons: demoIcons };
       }

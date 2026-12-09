@@ -66,7 +66,8 @@ function adminHousehold(tenant) {
   return {
     id: tenant.id, email: tenant.email, name: tenant.name || '',
     created: tenant.created, disabled: !!tenant.disabled,
-    configured: !!tenant.tuya, ewelinkLinked: !!(tenant.ewelink && tenant.ewelink.email)
+    configured: !!tenant.tuya, ewelinkLinked: !!(tenant.ewelink && tenant.ewelink.email),
+    tapoLinked: !!(tenant.tapo && tenant.tapo.email)
   };
 }
 async function listHouseholds() {
@@ -148,12 +149,30 @@ async function clearEwelink(tenant) {
   delete tenant.ewelink;
   await saveTenant(tenant);
 }
+// Tapo account login for a public household (2.95.00), same shape as eWeLink:
+// email in the clear, password encrypted, never returned.
+function tapoConfigOf(tenant) {
+  if (!tenant || !tenant.tapo || !tenant.tapo.email) return null;
+  return { email: tenant.tapo.email, password: secrets.decrypt(tenant.tapo.passwordBox) };
+}
+function publicTapo(tenant) {
+  if (!tenant || !tenant.tapo || !tenant.tapo.email) return null;
+  return { email: tenant.tapo.email };
+}
+async function setTapo(tenant, email, password) {
+  tenant.tapo = { email, passwordBox: secrets.encrypt(password) };
+  await saveTenant(tenant);
+}
+async function clearTapo(tenant) {
+  delete tenant.tapo;
+  await saveTenant(tenant);
+}
 function publicAccount(tenant) {
   if (!tenant) return null;
   return {
     id: tenant.id, email: tenant.email, name: tenant.name || '',
     created: tenant.created, emailVerified: !!tenant.emailVerified,
-    tuya: publicTuya(tenant), ewelink: publicEwelink(tenant), needsSetup: !tenant.tuya,
+    tuya: publicTuya(tenant), ewelink: publicEwelink(tenant), tapo: publicTapo(tenant), needsSetup: !tenant.tuya,
     // Shared homes other households invited this account into. Accepting one
     // never replaces this household; grants sit alongside it.
     grants: (Array.isArray(tenant.grants) ? tenant.grants : []).map((g) => ({
@@ -251,6 +270,7 @@ module.exports = {
   normalizeEmail, checkAccountPassword, signupConfigured, requireSignup,
   getTenant, tenantByEmail, saveTenant, listTenantIds, createTenant,
   tuyaConfigOf, ewelinkConfigOf, publicEwelink, setEwelink, clearEwelink,
+  tapoConfigOf, publicTapo, setTapo, clearTapo,
   publicAccount, deleteTenant, rateLimit,
   signupPaused, setSignupPaused, listHouseholds, setTenantDisabled,
   emailConfigured, issueToken, redeemToken, verifyTurnstile

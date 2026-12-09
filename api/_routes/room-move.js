@@ -17,7 +17,7 @@ const { forget } = require('../_lib/cache');
 
 module.exports = handler(['POST'], async (req, body) => {
   const deviceId = requireId(body.deviceId, 'device');
-  if (!deviceId.startsWith('ew-')) await access.requireDevice(req.user, deviceId);
+  if (!deviceId.startsWith('ew-') && !deviceId.startsWith('tp-')) await access.requireDevice(req.user, deviceId);
   const homeId = typeof body.homeId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(body.homeId) ? body.homeId : null;
   const roomId = typeof body.roomId === 'string' && /^\d{1,20}$/.test(body.roomId) ? body.roomId : null;
   const fromRoomId = typeof body.fromRoomId === 'string' && /^\d{1,20}$/.test(body.fromRoomId) ? body.fromRoomId : null;
@@ -28,14 +28,15 @@ module.exports = handler(['POST'], async (req, body) => {
   // Tuya's room API (it answered "permission deny"). Instead the chosen room is
   // saved as an app-layer override that state.js prefers over the eWeLink
   // room-name match. The device must be assigned to this home first.
-  if (deviceId.startsWith('ew-')) {
+  if (deviceId.startsWith('ew-') || deviceId.startsWith('tp-')) {
+    const ext = deviceId.startsWith('tp-') ? 'tapo' : 'ewelink';
     access.requireHome(req.user, homeId);
     if (!store.enabled()) throw new TuyaError('Sync needs storage. See the README section "Sync and users".', 'no_storage', 503);
     const settings = await store.getJSON('settings', { icons: {} });
-    const assigned = (settings.ewelinkHomes && settings.ewelinkHomes[homeId]) || [];
-    if (!assigned.includes(deviceId)) throw new TuyaError('That eWeLink device is not assigned to this home.', 'forbidden', 403);
-    settings.ewelinkRooms = settings.ewelinkRooms || {};
-    settings.ewelinkRooms[deviceId] = roomId;
+    const assigned = (settings[ext + 'Homes'] && settings[ext + 'Homes'][homeId]) || [];
+    if (!assigned.includes(deviceId)) throw new TuyaError('That device is not assigned to this home.', 'forbidden', 403);
+    settings[ext + 'Rooms'] = settings[ext + 'Rooms'] || {};
+    settings[ext + 'Rooms'][deviceId] = roomId;
     await store.setJSON('settings', settings);
     const roomName = typeof body.roomName === 'string' ? activity.clean(body.roomName, 40) : 'a room';
     await activity.log(req, { kind: 'edit', homeId,

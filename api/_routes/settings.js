@@ -27,12 +27,13 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
   settings.hiddenChannels = settings.hiddenChannels || {};
   settings.floors = settings.floors || {};
   settings.ewelinkHomes = settings.ewelinkHomes || {};
+  settings.tapoHomes = settings.tapoHomes || {};
   if (req.method === 'GET') {
     if (req.user && req.user.guest) {
       // Guests only ever see the shared home's slice of the host's settings.
       const keep = new Set((req.user.homes || []).map(String));
       const trimmed = { icons: settings.icons, channelIcons: settings.channelIcons };
-      for (const k of ['order','hidden','shown','split','hiddenChannels','floors','ewelinkHomes']) {
+      for (const k of ['order','hidden','shown','split','hiddenChannels','floors','ewelinkHomes','tapoHomes']) {
         trimmed[k] = {};
         for (const [homeId, v] of Object.entries(settings[k] || {})) if (keep.has(String(homeId))) trimmed[k][homeId] = v;
       }
@@ -40,7 +41,7 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
     }
     return settings;
   }
-  if (req.user && req.user.guest && (body.ewelinkHomes || body.icons || body.channelIcons)) {
+  if (req.user && req.user.guest && (body.ewelinkHomes || body.tapoHomes || body.icons || body.channelIcons)) {
     throw new TuyaError('Guests can\'t change household-wide settings in a shared home.', 'forbidden', 403);
   }
   if (body.order && typeof body.order === 'object') {
@@ -92,6 +93,15 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
     }
     await access.requireHome(req.user, homeId);
     if (ids.length === 0) delete settings.ewelinkHomes[homeId]; else settings.ewelinkHomes[homeId] = ids;
+  }
+  if (body.tapoHomes && typeof body.tapoHomes === 'object') {
+    const homeId = requireId(body.tapoHomes.homeId, 'home');
+    const ids = body.tapoHomes.ids;
+    if (!Array.isArray(ids) || ids.length > 500 || ids.some((id) => typeof id !== 'string' || !/^tp-[A-Za-z0-9_-]{1,64}$/.test(id))) {
+      throw new TuyaError('tapoHomes must be a list of up to 500 Tapo device ids.', 'bad_request', 400);
+    }
+    await access.requireHome(req.user, homeId);
+    if (ids.length === 0) delete settings.tapoHomes[homeId]; else settings.tapoHomes[homeId] = ids;
   }
   if (body.floors && typeof body.floors === 'object') {
     // Floors of one home: [{ id, name }] and which floor each room is on.

@@ -353,6 +353,82 @@ async function call(route, method, body, key, query, headers) {
   r = await call('ewelink', 'POST', { action: 'unlink' }, A);
   ok(r.status === 200 && !kv.get('tenant:' + idA).value.ewelink, 'A unlink wipes stored login');
 
+  console.log('Tapo per-household link (cloud)');
+  // Stub TP-Link V2 cloud: login keyed by email, one plug + one camera per account.
+  const tapoCommands = [];
+  require('../api/_lib/tapo')._setTransportForTests(async (url, opts) => {
+    const u = new URL(url);
+    const body = JSON.parse(opts.body);
+    const env = (error_code, result, msg) => ({ status: 200, json: { error_code, result: result || {}, msg: msg || '' } });
+    if (u.pathname === '/api/v2/account/getAccountStatusAndUrl') {
+      return env(0, { appServerUrl: 'https://n-aps1-wap.i.tplinkcloud.com' });
+    }
+    if (u.pathname === '/api/v2/account/login') {
+      if (body.cloudPassword === 'wrong') return env(-20601, {}, 'wrong password');
+      if (body.cloudPassword === 'mfa-pass') return env(-20677, { mfaType: 'verifyCodeLogin' });
+      return env(0, { token: 'tok-' + body.cloudUserName, refreshToken: 'ref-' + body.cloudUserName });
+    }
+    const who = (u.searchParams.get('token') || '').replace('tok-', '');
+    if (u.pathname === '/') {
+      return env(0, { deviceList: [
+        { deviceId: 'plug-' + who.replace(/[^A-Za-z0-9]/g, ''), deviceType: 'SMART.TAPOPLUG', deviceModel: 'P110', deviceName: 'P110',
+          alias: Buffer.from('Plug ' + who).toString('base64'), status: 1, appServerUrl: 'https://n-aps1-wap.i.tplinkcloud.com' },
+        { deviceId: 'cam-' + who.replace(/[^A-Za-z0-9]/g, ''), deviceType: 'SMART.IPCAMERA', deviceModel: 'C210', deviceName: 'C210',
+          alias: 'Camera', status: 1, appServerUrl: 'https://n-aps1-wap.i.tplinkcloud.com' }
+      ] });
+    }
+    if (u.pathname === '/api/v2/common/passthrough') {
+      const inner = JSON.parse(body.requestData);
+      if (inner.method === 'get_device_info') {
+        return env(0, { responseData: JSON.stringify({ error_code: 0, result: { device_on: true, nickname: 'x' } }) });
+      }
+      if (inner.method === 'get_energy_usage') {
+        return env(0, { responseData: JSON.stringify({ error_code: 0, result: { current_power: 42100, today_energy: 120 } }) });
+      }
+      if (inner.method === 'set_device_info') {
+        tapoCommands.push({ who, deviceId: body.deviceId, params: inner.params });
+        return env(0, { responseData: JSON.stringify({ error_code: 0, result: {} }) });
+      }
+    }
+    return env(-1, {}, 'unknown stub path ' + u.pathname);
+  });
+  r = await call('tapo', 'GET', null, A);
+  ok(r.status === 200 && r.body.tenant && !r.body.linked, 'A Tapo unlinked, link form available');
+  r = await call('tapo', 'POST', { action: 'link', email: 'tp-a@example.com', password: 'wrong' }, A);
+  ok(r.status === 401, 'wrong Tapo password rejected, nothing saved');
+  ok(!kv.get('tenant:' + idA).value.tapo, 'failed Tapo link stored no credentials');
+  r = await call('tapo', 'POST', { action: 'link', email: 'tp-a@example.com', password: 'mfa-pass' }, A);
+  ok(r.status === 401 && r.body.code === 'mfa_required', 'MFA account gets clear mfa_required error');
+  ok(!kv.get('tenant:' + idA).value.tapo, 'MFA link stored no credentials');
+  r = await call('tapo', 'POST', { action: 'link', email: 'tp-a@example.com', password: 'tp-pass-A' }, A);
+  ok(r.status === 200 && r.body.linked, 'A links Tapo');
+  ok(!JSON.stringify(kv.get('tenant:' + idA).value).includes('tp-pass-A'), 'Tapo password encrypted at rest');
+  r = await call('tapo', 'POST', { action: 'devices' }, A);
+  ok(r.body.devices.length === 2 && r.body.devices[0].id === 'tp-plug-tpaexamplecom'
+    && r.body.devices[0].name === 'Plug tp-a@example.com' && r.body.devices[0].supported
+    && r.body.devices[1].supported === false, 'A sees A Tapo plug (supported) + camera (unsupported)');
+  r = await call('tapo', 'GET', null, B);
+  ok(!r.body.linked, 'B still unlinked (no Tapo leak from A)');
+  r = await call('tapo', 'GET', null, O);
+  ok(!r.body.linked && !r.body.tenant, 'owner unaffected by tenant Tapo link');
+  // Assign A's plug to A's home: state shows it, command toggles it.
+  await call('settings', 'POST', { tapoHomes: { homeId: 'home-uidA123', ids: ['tp-plug-tpaexamplecom'] } }, A);
+  r = await call('state', 'GET', null, A, { homeId: 'home-uidA123' });
+  const tpDev = (r.body.devices || []).find((d) => d.id === 'tp-plug-tpaexamplecom');
+  ok(tpDev && tpDev.status.switch_1 === true && tpDev.status.cur_power === 421, 'Tapo plug in state with on + energy');
+  ok(!(r.body.devices || []).some((d) => d.id.startsWith('tp-cam')), 'camera never shows as a tile');
+  r = await call('command', 'POST', { deviceId: 'tp-plug-tpaexamplecom', commands: [{ code: 'switch_1', value: false }] }, A);
+  ok(r.status === 200 && tapoCommands.some((c) => c.who === 'tp-a@example.com' && c.params.device_on === false),
+    'toggle reaches Tapo cloud as set_device_info device_on=false');
+  r = await call('command', 'POST', { deviceId: 'tp-plug-tpaexamplecom', commands: [{ code: 'switch_1', value: true }] }, B);
+  ok(r.status === 403, 'B cannot control A Tapo device');
+  r = await call('tapo', 'GET', null, B, null, guestHdr(idA));
+  ok(r.status === 403, 'guest cannot manage host Tapo link');
+  r = await call('settings', 'POST', { tapoHomes: { homeId: 'home-uidA123', ids: [] } }, B, null, guestHdr(idA));
+  ok(r.status === 403, 'guest cannot change tapoHomes');
+  r = await call('tapo', 'POST', { action: 'unlink' }, A);
+  ok(r.status === 200 && !kv.get('tenant:' + idA).value.tapo, 'A Tapo unlink wipes stored login');
+
   console.log('owner admin: household list, disable, sign-up pause');
   r = await call('account', 'POST', { op: 'admin-households' }, A);
   ok(r.status === 403, 'tenant owner cannot list households');
