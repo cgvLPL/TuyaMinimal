@@ -4,6 +4,7 @@
 
   // Shown in Me > About > Version, newest first. Add an entry with every release.
   const CHANGELOG = [
+    {"v": "2.94.01", "items": ["Your own background photo: Me > Appearance > Background now has Your photo — pick any picture from this device and it becomes the app background, dimmed like the built-in photos so text stays readable. It is kept only on this device; choose another photo or remove it anytime in the same picker."]},
     {"v": "2.94.00", "items": ["Home now supports many households: anyone can create an account with email and password and control only their own home. The original household keeps working exactly as before.", "New households connect their own Tuya Cloud project in a setup wizard that tests the credentials live before saving; the Access Secret is stored encrypted and never shown again.", "Each household can link its own eWeLink account in Me > eWeLink — the login is tested before saving, the password is stored encrypted, and unlinking deletes it. eWeLink devices show in the home you assign them to and work in scenes and automations.", "Me > Account lets a household change its Tuya connection and password, or delete the household and everything stored for it. Privacy policy and terms pages are linked from sign-up and Account.", "Sign-up has a bot check and rate limits, and new households refresh live updates every 10 seconds by default to save their Tuya API allowance.", "Share a home with another account: in Me > People, invite them by email to one home and choose their power there — member or admin. They keep their own household, accept in Me > Account, and the shared home sits next to their own in the home picker. Remove a guest anytime; guests can leave too."]},
     {"v": "2.93.44", "items": ["Scenes and automations saved before brand minimums existed now respect them too — an old 16° for a Daikin is raised to 18° when it runs, and fixed for good when you open and re-save it."]},
     {"v": "2.93.43", "items": ["Air conditioners now stop at their brand's lowest temperature — for example a Daikin stops at 18° instead of 16°."]},
@@ -3689,18 +3690,18 @@
   const KBGS = [['app', 'Same as app'], ['night', 'Night sky']].concat(BACKGROUNDS.filter(([v]) => v !== 'system'), [['custom', 'Your photo']]);
   const inKiosk = () => document.documentElement.classList.contains('kiosk');
   function effBg() {
-    if (!inKiosk() || S.kBg === 'app') return S.bg;
+    if (!inKiosk() || S.kBg === 'app') return S.bg === 'photo' && !store.get('bgImg') ? 'system' : S.bg;
     if (S.kBg === 'night') return 'system';
     if (S.kBg === 'custom') return store.get('kBgImg') ? 'custom' : S.bg;
     return S.kBg;
   }
-  const bgUrl = (bg) => (bg === 'custom' ? store.get('kBgImg') || '' : '/backgrounds/' + bg + '.jpg');
+  const bgUrl = (bg) => (bg === 'custom' ? store.get('kBgImg') || '' : bg === 'photo' ? store.get('bgImg') || '' : '/backgrounds/' + bg + '.jpg');
   function applyBackground() {
     const root = document.documentElement;
     const bgNow = effBg();
     const photo = bgNow && bgNow !== 'system';
     if (photo) root.setAttribute('data-bg', bgNow); else root.removeAttribute('data-bg');
-    if (bgNow === 'custom') root.style.setProperty('--kbg-img', 'url("' + bgUrl('custom') + '")'); else root.style.removeProperty('--kbg-img');
+    if (bgNow === 'custom' || bgNow === 'photo') root.style.setProperty('--kbg-img', 'url("' + bgUrl(bgNow) + '")'); else root.style.removeProperty('--kbg-img');
     // Since iOS 26.1, home-screen web apps can't draw behind the clock and battery: iOS fills that strip
     // with the page's background colour (an iOS bug, WebKit 301994). So with a photo, that colour is
     // the photo's own top edge (dimmed like the photo is), and the strip blends into the picture.
@@ -3713,7 +3714,7 @@
     };
     if (!photo) { setTop(null); try { localStorage.removeItem('bgTop'); } catch (e) { /* ignore */ } return; }
     let saved = null;
-    try { const j = JSON.parse(localStorage.getItem('bgTop') || 'null'); if (j && j.bg === bgNow && bgNow !== 'custom') saved = j.col; } catch (e) { /* ignore */ }
+    try { const j = JSON.parse(localStorage.getItem('bgTop') || 'null'); if (j && j.bg === bgNow && bgNow !== 'custom' && bgNow !== 'photo') saved = j.col; } catch (e) { /* ignore */ }
     setTop(saved);
     const img = new Image();
     img.onload = () => {
@@ -3729,7 +3730,7 @@
         const col = '#' + f(r) + f(g) + f(b);
         if (bgNow !== root.getAttribute('data-bg')) return;
         setTop(col);
-        try { if (bgNow !== 'custom') localStorage.setItem('bgTop', JSON.stringify({ bg: bgNow, col })); } catch (e) { /* ignore */ }
+        try { if (bgNow !== 'custom' && bgNow !== 'photo') localStorage.setItem('bgTop', JSON.stringify({ bg: bgNow, col })); } catch (e) { /* ignore */ }
       } catch (e) { /* keep black */ }
     };
     img.src = bgUrl(bgNow);
@@ -4314,10 +4315,20 @@
   function backgroundsView() {
     let html = '<div class="detail-head se-head-top"><button class="round-btn" data-act="tab" data-tab="appearance" data-key="bg-back" aria-label="Back to Appearance">' + icon('back', 20) + '</button>' +
       '<div><p class="sub">Display</p><h1 class="detail-title">Background</h1></div></div>';
+    const own = store.get('bgImg');
+    const ownInner = '<span class="bg-thumb' + (own ? '' : ' bg-add') + '"' + (own ? ' style="background-image:url(' + own + ')"' : '') + '>' +
+      (own ? '' : icon('plus', 22)) + (S.bg === 'photo' && own ? '<span class="bg-check">' + icon('check', 16) + '</span>' : '') +
+      '</span><span class="bg-name">Your photo</span>';
     html += '<div class="bg-grid" role="radiogroup" aria-label="Background">' + BACKGROUNDS.map(([v, n]) =>
       '<button class="bg-choice" role="radio" aria-checked="' + (S.bg === v) + '" data-act="bg-set" data-v="' + v + '" data-key="bg-' + v + '">' +
       '<span class="bg-thumb' + (v === 'system' ? ' bg-system' : '') + '"' + (v === 'system' ? '' : ' style="background-image:url(/backgrounds/thumbs/' + v + '.jpg)"') + '>' +
-      (S.bg === v ? '<span class="bg-check">' + icon('check', 16) + '</span>' : '') + '</span><span class="bg-name">' + n + '</span></button>').join('') + '</div>';
+      (S.bg === v ? '<span class="bg-check">' + icon('check', 16) + '</span>' : '') + '</span><span class="bg-name">' + n + '</span></button>').join('') +
+      (own
+        ? '<button class="bg-choice" role="radio" aria-checked="' + (S.bg === 'photo') + '" data-act="bg-set" data-v="photo" data-key="bg-photo">' + ownInner + '</button>'
+        : '<label class="bg-choice" aria-label="Choose a photo" data-key="bg-photo">' + ownInner + '<input type="file" accept="image/*" data-act="bg-file" hidden></label>') +
+      '</div>';
+    if (own) html += '<p class="bg-own-actions"><label class="bg-own-link">Choose another photo<input type="file" accept="image/*" data-act="bg-file" hidden></label>' +
+      '<button class="bg-own-link" data-act="bg-remove" data-key="bg-remove">Remove photo</button></p>';
     html += '<p class="note" style="text-align:left;margin-top:12px;max-width:none">Photo backgrounds use the dark look so text stays readable. Saved on this device.</p>';
     return html;
   }
@@ -6397,7 +6408,7 @@
   }
   function kWallSheet() {
     const has = !!store.get('kBgImg'), cur = S.kBg === 'custom' && !has ? 'app' : S.kBg;
-    const thumb = (v) => v === 'app' ? (S.bg && S.bg !== 'system' ? 'background-image:url(/backgrounds/thumbs/' + S.bg + '.jpg)' : '') :
+    const thumb = (v) => v === 'app' ? (S.bg === 'photo' && store.get('bgImg') ? 'background-image:url(' + store.get('bgImg') + ')' : S.bg && S.bg !== 'system' && S.bg !== 'photo' ? 'background-image:url(/backgrounds/thumbs/' + S.bg + '.jpg)' : '') :
       v === 'night' ? '' : v === 'custom' ? (has ? 'background-image:url(' + store.get('kBgImg') + ')' : '') : 'background-image:url(/backgrounds/thumbs/' + v + '.jpg)';
     const tile = ([v, n]) => {
       const t = thumb(v), cls = 'kw-thumb' + (!t && v !== 'custom' ? ' kw-thumb-night' : '') + (v === 'custom' && !t ? ' kw-thumb-add' : '');
@@ -6414,7 +6425,8 @@
       '<p class="k-wall-note">Only for wall tablet mode on this device. The rest of the app keeps its own background.</p></section>';
   }
   // Shrinks a chosen photo (longest side at most 2048 px, JPEG) so it fits in local storage.
-  function kWallFromFile(file) {
+  // Used for the wall tablet wallpaper ('kBgImg') and the app background ('bgImg').
+  function photoFromFile(file, key, done) {
     if (!file || !/^image\//.test(file.type)) return;
     const url = URL.createObjectURL(file), img = new Image();
     img.onload = () => {
@@ -6428,8 +6440,8 @@
         if (out.length < 1.6e6) break;
         max = Math.round(max * 0.75); q -= 0.06;
       }
-      try { localStorage.setItem('kBgImg', out); } catch (e) { toast('That photo is too big to keep on this device.'); return; }
-      S.kBg = 'custom'; store.set('kBg', 'custom'); applyBackground(); render();
+      try { localStorage.setItem(key, out); } catch (e) { toast('That photo is too big to keep on this device.'); return; }
+      done(); applyBackground(); render();
     };
     img.onerror = () => { URL.revokeObjectURL(url); toast('That photo couldn\'t be opened.'); };
     img.src = url;
@@ -8330,8 +8342,14 @@ function kClockPicker() {
       case 'timer-add': if (d) addTimer(d, Number(el.dataset.m)); break;
       case 'timer-del': if (d) deleteTimer(d, el.dataset.t); break;
       case 'bg-set':
-        S.bg = BACKGROUNDS.some(([v]) => v === el.dataset.v) ? el.dataset.v : 'system';
+        S.bg = el.dataset.v === 'photo' && store.get('bgImg') ? 'photo'
+          : BACKGROUNDS.some(([v]) => v === el.dataset.v) ? el.dataset.v : 'system';
         store.set('bg', S.bg); applyBackground(); render();
+        break;
+      case 'bg-remove':
+        try { localStorage.removeItem('bgImg'); } catch (e) { /* ignore */ }
+        if (S.bg === 'photo') { S.bg = 'system'; store.set('bg', 'system'); }
+        applyBackground(); render();
         break;
       case 'distance':
         if (S.showDistance) { S.showDistance = false; store.set('showDistance', '0'); S.myPos = null; try { store.del('myPos'); } catch (e) { /* ignore */ } render(); break; }
@@ -8425,7 +8443,8 @@ function kClockPicker() {
     const el = e.target;
     if (!el.dataset) return;
     const act = el.dataset.act;
-    if (act === 'kwall-file') { kWallFromFile(el.files && el.files[0]); el.value = ''; return; }
+    if (act === 'kwall-file') { photoFromFile(el.files && el.files[0], 'kBgImg', () => { S.kBg = 'custom'; store.set('kBg', 'custom'); }); el.value = ''; return; }
+    if (act === 'bg-file') { photoFromFile(el.files && el.files[0], 'bgImg', () => { S.bg = 'photo'; store.set('bg', 'photo'); }); el.value = ''; return; }
     if (act === 'floor-room' && S.data) {
       const h = S.data.homeId, c = floorCfg(h);
       if (el.value && c.list.some((f) => f.id === el.value)) c.room[el.dataset.room] = el.value; else delete c.room[el.dataset.room];
