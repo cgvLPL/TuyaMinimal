@@ -12,6 +12,7 @@ const { handler, requireId } = require('../_lib/http');
 const { TuyaError } = require('../_lib/tuya');
 const store = require('../_lib/store');
 const access = require('../_lib/access');
+const services = require('../_lib/services');
 
 const DEV = /^[A-Za-z0-9_-]{1,64}$/, ICON = /^[a-z]{1,16}$/;
 
@@ -28,12 +29,13 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
   settings.floors = settings.floors || {};
   settings.ewelinkHomes = settings.ewelinkHomes || {};
   settings.tapoHomes = settings.tapoHomes || {};
+  for (const k of services.HOMES_KEYS) settings[k] = settings[k] || {};
   if (req.method === 'GET') {
     if (req.user && req.user.guest) {
       // Guests only ever see the shared home's slice of the host's settings.
       const keep = new Set((req.user.homes || []).map(String));
       const trimmed = { icons: settings.icons, channelIcons: settings.channelIcons };
-      for (const k of ['order','hidden','shown','split','hiddenChannels','floors','ewelinkHomes','tapoHomes']) {
+      for (const k of ['order','hidden','shown','split','hiddenChannels','floors','ewelinkHomes','tapoHomes', ...services.HOMES_KEYS]) {
         trimmed[k] = {};
         for (const [homeId, v] of Object.entries(settings[k] || {})) if (keep.has(String(homeId))) trimmed[k][homeId] = v;
       }
@@ -41,7 +43,8 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
     }
     return settings;
   }
-  if (req.user && req.user.guest && (body.ewelinkHomes || body.tapoHomes || body.icons || body.channelIcons)) {
+  if (req.user && req.user.guest && (body.ewelinkHomes || body.tapoHomes || body.icons || body.channelIcons ||
+      services.HOMES_KEYS.some((k) => body[k]))) {
     throw new TuyaError('Guests can\'t change household-wide settings in a shared home.', 'forbidden', 403);
   }
   if (body.order && typeof body.order === 'object') {
@@ -102,6 +105,19 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
     }
     await access.requireHome(req.user, homeId);
     if (ids.length === 0) delete settings.tapoHomes[homeId]; else settings.tapoHomes[homeId] = ids;
+  }
+  // Generic Other Services home assignment (2.96.00): settings.<service>Homes.
+  for (const svc of services.SERVICES) {
+    const key = services.homesKey(svc);
+    if (!body[key] || typeof body[key] !== 'object') continue;
+    const homeId = requireId(body[key].homeId, 'home');
+    const ids = body[key].ids;
+    const re = new RegExp('^' + svc.prefix + '[A-Za-z0-9_-]{1,64}$');
+    if (!Array.isArray(ids) || ids.length > 500 || ids.some((id) => typeof id !== 'string' || !re.test(id))) {
+      throw new TuyaError(key + ' must be a list of up to 500 ' + svc.name + ' device ids.', 'bad_request', 400);
+    }
+    await access.requireHome(req.user, homeId);
+    if (ids.length === 0) delete settings[key][homeId]; else settings[key][homeId] = ids;
   }
   if (body.floors && typeof body.floors === 'object') {
     // Floors of one home: [{ id, name }] and which floor each room is on.

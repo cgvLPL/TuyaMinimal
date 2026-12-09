@@ -4,18 +4,20 @@ const { handler, requireId } = require('../_lib/http');
 const access = require('../_lib/access');
 const activity = require('../_lib/activity');
 const store = require('../_lib/store');
+const services = require('../_lib/services');
 
 module.exports = handler(['POST'], async (req, body) => {
   const deviceId = requireId(body.deviceId, 'device');
-  if (!deviceId.startsWith('ew-') && !deviceId.startsWith('tp-')) await access.requireDevice(req.user, deviceId);
+  const svc = services.byPrefix(deviceId);
+  if (!deviceId.startsWith('ew-') && !deviceId.startsWith('tp-') && !svc) await access.requireDevice(req.user, deviceId);
   const code = typeof body.code === 'string' && /^switch_(usb)?\d{1,2}$/.test(body.code) ? body.code : null;
   const name = typeof body.name === 'string' ? body.name.trim() : '';
   if (!code) throw new TuyaError('Invalid outlet.', 'bad_request', 400);
   if (!name || name.length > 40) throw new TuyaError('Names must be 1 to 40 characters.', 'bad_request', 400);
   // eWeLink devices don't exist in Tuya, so the name can't go through Tuya's
   // multiple-name API. It's saved as an app-layer name that spec.js returns.
-  if (deviceId.startsWith('ew-') || deviceId.startsWith('tp-')) {
-    const ext = deviceId.startsWith('tp-') ? 'tapo' : 'ewelink';
+  if (deviceId.startsWith('ew-') || deviceId.startsWith('tp-') || svc) {
+    const ext = svc ? svc.id : (deviceId.startsWith('tp-') ? 'tapo' : 'ewelink');
     const homeId = typeof body.homeId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(body.homeId) ? body.homeId : null;
     if (!homeId) throw new TuyaError('Invalid home.', 'bad_request', 400);
     access.requireHome(req.user, homeId);

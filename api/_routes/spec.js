@@ -6,6 +6,7 @@ const access = require('../_lib/access');
 const store = require('../_lib/store');
 const ew = require('../_lib/ewelink');
 const tp = require('../_lib/tapo');
+const services = require('../_lib/services');
 
 function parse(values) {
   if (!values) return {};
@@ -66,6 +67,31 @@ module.exports = handler(['GET'], async (req) => {
       }
     } catch (e) { /* names still work without codes */ }
     return { deviceId, category, codes, writable: Object.keys(codes).filter((c) => c !== 'cur_power'), names };
+  }
+  const svc = services.byPrefix(deviceId);
+  if (svc) {
+    const settings = store.enabled() ? await store.getJSON('settings', { icons: {} }) : {};
+    const homes = settings[services.homesKey(svc)] || {};
+    const ok = Object.keys(homes).some((h) => Array.isArray(homes[h]) && homes[h].includes(deviceId) && access.homeAllowed(req.user, h));
+    if (!ok) throw new TuyaError('You don\'t have access to this device.', 'forbidden', 403);
+    const names = (settings[svc.id + 'Names'] && settings[svc.id + 'Names'][deviceId]) || {};
+    let codes = {}, category = 'cz';
+    try {
+      const d = (await services.listDevices(svc)).find((x) => x.id === deviceId);
+      if (d) {
+        category = d.category;
+        for (const c of Object.keys(d.status || {})) {
+          codes[c] = /^(cur_power|va_temperature|va_humidity|battery_percentage|percent_state|temp_current)$/.test(c)
+            ? { type: 'Integer', scale: c === 'va_temperature' || c === 'cur_power' ? 1 : 0 }
+            : /^(bright|temp)_value/.test(c) ? { type: 'Integer', min: c.startsWith('bright') ? 10 : 0, max: 1000, scale: 0, step: 1 }
+            : c === 'percent_control' ? { type: 'Integer', min: 0, max: 100, scale: 0, step: 1 }
+            : c === 'temp_set' ? { type: 'Integer', min: 5, max: 35, scale: 0, step: 1 }
+            : { type: typeof d.status[c] === 'boolean' ? 'Boolean' : 'String' };
+        }
+      }
+    } catch (e) { /* names still work without codes */ }
+    const readOnly = ['cur_power', 'va_temperature', 'va_humidity', 'battery_percentage', 'percent_state', 'temp_current', 'doorcontact_state', 'pir'];
+    return { deviceId, category, codes, writable: Object.keys(codes).filter((c) => !readOnly.includes(c)), names };
   }
   await access.requireDevice(req.user, deviceId);
   const r = await call('GET', `/v1.0/devices/${deviceId}/specifications`);

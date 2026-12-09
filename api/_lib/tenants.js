@@ -67,7 +67,7 @@ function adminHousehold(tenant) {
     id: tenant.id, email: tenant.email, name: tenant.name || '',
     created: tenant.created, disabled: !!tenant.disabled,
     configured: !!tenant.tuya, ewelinkLinked: !!(tenant.ewelink && tenant.ewelink.email),
-    tapoLinked: !!(tenant.tapo && tenant.tapo.email)
+    tapoLinked: !!(tenant.tapo && tenant.tapo.email), servicesLinked: Object.keys(tenant.services || {})
   };
 }
 async function listHouseholds() {
@@ -167,12 +167,37 @@ async function clearTapo(tenant) {
   delete tenant.tapo;
   await saveTenant(tenant);
 }
+// Generic Other Services credentials (2.96.00): tenant.services[id] =
+// { label, box } where box encrypts the whole credentials object (API keys,
+// tokens, passwords). Label (email / "API key linked") is safe to show.
+function serviceConfigOf(tenant, id) {
+  if (!tenant || !tenant.services || !tenant.services[id]) return null;
+  try { return JSON.parse(secrets.decrypt(tenant.services[id].box)); } catch (e) { return null; }
+}
+function publicService(tenant, id) {
+  if (!tenant || !tenant.services || !tenant.services[id]) return null;
+  return { label: tenant.services[id].label || 'Linked' };
+}
+async function setService(tenant, id, label, creds) {
+  tenant.services = tenant.services || {};
+  tenant.services[id] = { label: label || 'Linked', box: secrets.encrypt(JSON.stringify(creds || {})) };
+  await saveTenant(tenant);
+}
+async function clearService(tenant, id) {
+  if (tenant.services) delete tenant.services[id];
+  await saveTenant(tenant);
+}
+function publicServices(tenant) {
+  const out = {};
+  for (const id of Object.keys((tenant && tenant.services) || {})) out[id] = publicService(tenant, id);
+  return out;
+}
 function publicAccount(tenant) {
   if (!tenant) return null;
   return {
     id: tenant.id, email: tenant.email, name: tenant.name || '',
     created: tenant.created, emailVerified: !!tenant.emailVerified,
-    tuya: publicTuya(tenant), ewelink: publicEwelink(tenant), tapo: publicTapo(tenant), needsSetup: !tenant.tuya,
+    tuya: publicTuya(tenant), ewelink: publicEwelink(tenant), tapo: publicTapo(tenant), services: publicServices(tenant), needsSetup: !tenant.tuya,
     // Shared homes other households invited this account into. Accepting one
     // never replaces this household; grants sit alongside it.
     grants: (Array.isArray(tenant.grants) ? tenant.grants : []).map((g) => ({
@@ -271,6 +296,7 @@ module.exports = {
   getTenant, tenantByEmail, saveTenant, listTenantIds, createTenant,
   tuyaConfigOf, ewelinkConfigOf, publicEwelink, setEwelink, clearEwelink,
   tapoConfigOf, publicTapo, setTapo, clearTapo,
+  serviceConfigOf, publicService, setService, clearService, publicServices,
   publicAccount, deleteTenant, rateLimit,
   signupPaused, setSignupPaused, listHouseholds, setTenantDisabled,
   emailConfigured, issueToken, redeemToken, verifyTurnstile

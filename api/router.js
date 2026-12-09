@@ -28,6 +28,7 @@ const routes = {
   firmware: require('./_routes/firmware'),
   ewelink: require('./_routes/ewelink'),
   tapo: require('./_routes/tapo'),
+  service: require('./_routes/service'),
   'auto-run': require('./_routes/auto-run')
 };
 

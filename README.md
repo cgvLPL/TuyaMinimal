@@ -244,6 +244,19 @@ home show as tiles and work in scenes/automations (unofficial TP-Link cloud;
 cameras, hubs and power strips aren't supported yet; accounts with
 two-factor authentication must turn it off to link, then back on). The owner
 household can set `TAPO_EMAIL`/`TAPO_PASSWORD` env instead.
+
+**Other Services (2.96.00):** Govee, SwitchBot, LIFX, Shelly, SmartThings,
+Philips Hue, Meross, Yeelight / Xiaomi, Aqara, Sensibo, tado and
+Roborock link the same way (WiZ is listed but cannot link — no consumer
+email/password login exists; Roborock is read-only state/battery) under Me → Other Services — per household,
+credentials tested live before saving and stored encrypted, devices
+assigned to a home merge in as tiles and work in scenes/automations.
+Official APIs where they exist (Govee/SwitchBot/LIFX/Shelly/SmartThings/
+Sensibo API keys/tokens); WiZ/Meross/Yeelight/Aqara/Roborock use unofficial
+cloud sign-in (email + password, can break if the vendor changes it);
+Hue/tado need user-supplied OAuth credentials (see each link page).
+The owner household can link in the app (saved encrypted; needs the
+database + `TENANT_SECRET_KEY`) or set the env vars in `.env.example`.
 Household members sign in with the household email + their own People password.
 New households default to Normal (10 s) live updates to save quota.
 

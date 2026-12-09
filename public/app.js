@@ -4,6 +4,7 @@
 
   // Shown in Me > About > Version, newest first. Add an entry with every release.
   const CHANGELOG = [
+    {"v": "2.96.00", "items": ["Other Services grows up: Govee, SwitchBot, LIFX, Shelly, SmartThings, Philips Hue, Meross, Yeelight / Xiaomi, Aqara, Sensibo, tado and Roborock can now link per household under Me > Other Services, alongside eWeLink and Tapo. Their devices show in the home you assign them to and work in scenes and automations. Two honest limits: Roborock vacuums are read-only (state and battery; start/dock stays in the Roborock app), and WiZ cannot link yet — WiZ accounts have no email/password login, only Google/Apple/Facebook."]},
     {"v": "2.95.01", "items": ["eWeLink and Tapo now live together under Me > Other Services, so the Me page stays tidy as more services join."]},
     {"v": "2.95.00", "items": ["Tapo support: link your TP-Link account in Me > Tapo — the sign-in is tested before saving, the password is stored encrypted, and unlinking deletes it. Tapo plugs and bulbs show in the home you assign them to, with brightness, colour and energy where the device supports it, and they work in scenes and automations. Cameras aren't supported yet."]},
     {"v": "2.94.02", "items": ["Your uploaded background photo now shows on every page — Scenes, Me and the other scrolling pages too, not just the main screen."]},
@@ -1208,6 +1209,10 @@
     ewelink: null,      // { linked, appConfigured, devices } | 'loading' — eWeLink link state for Me > eWeLink
     tapoHomes: (() => { try { return JSON.parse(store.get('tapoHomes') || '{}') || {}; } catch (e) { return {}; } })(),  // homeId -> ['tp-<deviceid>', ...]
     tapo: null,         // { linked, appConfigured, email, devices } | 'loading' — Tapo link state for Me > Tapo
+    svc: {},            // serviceId -> { linked, label, fields, note, devices } | 'loading' (2.96.00)
+    svcList: null,      // [{ id, name, linked, label }] for the Other Services page
+    svcHomes: (() => { try { return JSON.parse(store.get('svcHomes') || '{}') || {}; } catch (e) { return {}; } })(),  // serviceId -> homeId -> [deviceId]
+    svcUnlinkArmed: null,
     reorder: false,       // true while arranging device cards
     icons: readIcons(),  // deviceId -> icon key, saved on this device
     channelIcons: readChannelIcons(),  // 'deviceId:switch_N' -> icon key, per switch of a split device
@@ -1289,13 +1294,17 @@
     if (h === 'changelog') return { view: 'changelog' };
     if (h === 'activity') return { view: 'activity' };
     if (h === 'backgrounds') return { view: 'backgrounds' };
+    if (h.startsWith('service/')) return { view: 'service', id: decodeURIComponent(h.slice(8)) };
     if (ME_PAGES.includes(h)) return { view: h };
     if (h === 'kiosk') return { view: 'kiosk' };
     if (h.startsWith('history/')) return { view: 'history', id: decodeURIComponent(h.slice(8)) };
     if (h === 'scenes' || h === 'me') return { view: h };
     return { view: 'devices' };
   }
-  const ME_PAGES = ['people', 'appearance', 'settings', 'about', 'attention', 'floors', 'services', 'ewelink', 'tapo', 'account', 'admin'];
+  const ME_PAGES = ['people', 'appearance', 'settings', 'about', 'attention', 'floors', 'services', 'ewelink', 'tapo', 'service', 'account', 'admin'];
+  // Generic Other Services (2.96.00): id, display name, device-id prefix.
+  const SVC_LIST = [['govee','Govee','gv-'],['switchbot','SwitchBot','sb-'],['lifx','LIFX','lx-'],['shelly','Shelly','sh-'],['smartthings','SmartThings','st-'],['hue','Philips Hue','hu-'],['wiz','WiZ','wz-'],['meross','Meross','mr-'],['yeelight','Yeelight / Xiaomi','yl-'],['aqara','Aqara','aq-'],['sensibo','Sensibo','se-'],['tado','tado','td-'],['roborock','Roborock','rb-']];
+  const svcName = (id) => (SVC_LIST.find((x) => x[0] === id) || [id, id])[1];
   function inEditor() { const v = route().view; return v === 'scene-edit' || v === 'auto-edit'; }
   function go(hash) {
     if (location.hash === '#' + hash) render(); else location.hash = hash;
@@ -1326,7 +1335,7 @@
     // Account/People/eWeLink always act on your OWN household, even while a
     // shared home is selected.
     const base = path.split('?')[0];
-    if (isSharedSelected() && !['account', 'users', 'ewelink', 'tapo', 'logout', 'login'].includes(base)) {
+    if (isSharedSelected() && !['account', 'users', 'ewelink', 'tapo', 'service', 'logout', 'login'].includes(base)) {
       headers['x-home-tenant'] = S.homeTenant;
     }
     if (opts.body) headers['Content-Type'] = 'application/json';
@@ -1462,6 +1471,15 @@
       }
       if (data.settings && data.settings.tapoHomes && data.homeId && Array.isArray(data.settings.tapoHomes[data.homeId])) {
         S.tapoHomes = Object.assign({}, S.tapoHomes, { [data.homeId]: data.settings.tapoHomes[data.homeId] }); store.set('tapoHomes', JSON.stringify(S.tapoHomes));
+      }
+      if (data.settings && data.homeId) {
+        for (const [svcId] of SVC_LIST) {
+          const homes = data.settings[svcId + 'Homes'];
+          if (homes && Array.isArray(homes[data.homeId])) {
+            S.svcHomes[svcId] = Object.assign({}, S.svcHomes[svcId], { [data.homeId]: homes[data.homeId] });
+          }
+        }
+        store.set('svcHomes', JSON.stringify(S.svcHomes));
       }
       if (data.homeId) { S.homeId = data.homeId; store.set('homeId', data.homeId); }
       loadWeather();
@@ -1646,6 +1664,32 @@
       setTapoHome.t = setTimeout(async () => {
         try {
           for (const h of Object.keys(S.tapoHomes)) await api('settings', { method: 'POST', body: { tapoHomes: { homeId: h, ids: S.tapoHomes[h] } } });
+          refresh({ silent: true, fresh: true });
+        } catch (e) { toast('The home is saved on this device but couldn\'t sync.'); }
+      }, 600);
+    }
+    render();
+  }
+
+  // Generic Other Services home assignment (2.96.00), same shape as Tapo.
+  function svcHomeOf(svcId, id) {
+    for (const [homeId, ids] of Object.entries(S.svcHomes[svcId] || {})) if (Array.isArray(ids) && ids.includes(id)) return homeId;
+    return '';
+  }
+  function setSvcHome(svcId, id, homeId) {
+    if (svcHomeOf(svcId, id) === homeId) return;
+    const next = Object.assign({}, S.svcHomes[svcId]);
+    for (const h of Object.keys(next)) next[h] = (next[h] || []).filter((x) => x !== id);
+    if (homeId) next[homeId] = Array.from(new Set([...(next[homeId] || []), id]));
+    S.svcHomes = Object.assign({}, S.svcHomes, { [svcId]: next });
+    store.set('svcHomes', JSON.stringify(S.svcHomes));
+    if (S.mode === 'demo' || (S.sync && S.mode === 'live')) {
+      clearTimeout(setSvcHome.t);
+      setSvcHome.t = setTimeout(async () => {
+        try {
+          for (const h of Object.keys(S.svcHomes[svcId] || {})) {
+            await api('settings', { method: 'POST', body: { [svcId + 'Homes']: { homeId: h, ids: S.svcHomes[svcId][h] } } });
+          }
           refresh({ silent: true, fresh: true });
         } catch (e) { toast('The home is saved on this device but couldn\'t sync.'); }
       }, 600);
@@ -5660,7 +5704,7 @@
         if (!d) return 'Remove the device that\'s no longer in this home.';
         if (!Object.keys(it.props).length) return 'Choose what ' + d.name + ' should do.';
         if (d.ir && d.ir.ac && typeof it.props.T === 'number') it.props.T = clamp(it.props.T, acBrandMin(d.ir.brand), 30);
-        out.push({ action_executor: (d.ew || d.tp || /^(ew|tp)-/.test(String(d.id))) ? 'ewIssue' : 'dpIssue', entity_id: d.id, executor_property: it.props });
+        out.push({ action_executor: (d.ew || d.tp || d.svc || /^(ew|tp)-/.test(String(d.id)) || SVC_LIST.some((x) => String(d.id).startsWith(x[2]))) ? 'ewIssue' : 'dpIssue', entity_id: d.id, executor_property: it.props });
       }
     }
     return out;
@@ -7068,13 +7112,19 @@ function kClockPicker() {
     const linked = [];
     if (S.ewelink && S.ewelink !== 'loading' && S.ewelink.linked) linked.push('eWeLink');
     if (S.tapo && S.tapo !== 'loading' && S.tapo.linked) linked.push('Tapo');
-    if (linked.length) return linked.join(' \u00b7 ');
-    const known = S.ewelink && S.ewelink !== 'loading' && S.tapo && S.tapo !== 'loading';
+    for (const x of (S.svcList || [])) if (x.linked) linked.push(x.name);
+    if (linked.length) return linked.length > 3 ? linked.slice(0, 3).join(' \u00b7 ') + ' +' + (linked.length - 3) : linked.join(' \u00b7 ');
+    const known = S.ewelink && S.ewelink !== 'loading' && S.tapo && S.tapo !== 'loading' && S.svcList;
     return known ? 'None linked' : '';
   }
   function loadServices() {
     if (!S.ewelink) loadEwelink();
     if (!S.tapo) loadTapo();
+    if (!S.svcList && !S.svcListLoading) {
+      S.svcListLoading = true;
+      api('service').then((r) => { S.svcList = r.services || []; }).catch(() => { S.svcList = []; })
+        .finally(() => { S.svcListLoading = false; render(); });
+    }
   }
   function servicesView() {
     loadServices();
@@ -7082,8 +7132,94 @@ function kClockPicker() {
     html += '<div class="list">' +
       chevRow('tab', 'ewelink', 'ewelink-open', 'eWeLink', svcState(S.ewelink)) +
       chevRow('tab', 'tapo', 'tapo-open', 'Tapo', svcState(S.tapo)) +
+      SVC_LIST.map(([id, name]) => {
+        const st = (S.svcList || []).find((x) => x.id === id);
+        return chevRow('tab', 'service/' + id, 'svc-open-' + id, name,
+          !S.svcList ? '' : st && st.linked ? (st.label || 'Linked') : 'Not linked');
+      }).join('') +
       '</div>';
     html += noteBelow('Link another service and its devices show in the home you assign them to, alongside your Tuya devices.');
+    return html;
+  }
+
+  // ---------- Generic Other Services (2.96.00) ----------
+  async function loadService(id) {
+    if (S.svc[id] === 'loading') return;
+    S.svc[id] = 'loading'; render();
+    try {
+      const st = await api('service?s=' + encodeURIComponent(id));
+      const devs = st.linked ? await api('service', { method: 'POST', body: { s: id, action: 'devices' } }) : { devices: [] };
+      S.svc[id] = { linked: !!st.linked, label: st.label || null, fields: st.fields || [], note: st.note || '', devices: devs.devices || [] };
+    } catch (e) {
+      S.svc[id] = { linked: false, fields: [], devices: [], error: e.message };
+      toast('Couldn\'t load ' + svcName(id) + ': ' + e.message);
+    }
+    render();
+  }
+  async function serviceUnlink(id) {
+    if (S.svcUnlinkArmed !== id) {
+      S.svcUnlinkArmed = id; render();
+      setTimeout(() => { if (S.svcUnlinkArmed === id) { S.svcUnlinkArmed = null; render(); } }, 4000);
+      return;
+    }
+    S.svcUnlinkArmed = null;
+    try {
+      await api('service', { method: 'POST', body: { s: id, action: 'unlink' } });
+      toast(svcName(id) + ' unlinked');
+      delete S.svc[id]; S.svcList = null; loadService(id);
+    } catch (e) { toast(e.message); render(); }
+  }
+  function serviceView(id) {
+    const name = svcName(id);
+    let html = subHead('Other Services', name, 'services', 'svc-back');
+    if (!SVC_LIST.some((x) => x[0] === id)) return html + noteBelow('Unknown service.');
+    if (!S.svc[id] || S.svc[id] === 'loading') {
+      if (S.svc[id] !== 'loading') loadService(id);
+      return html + loadingView();
+    }
+    const st = S.svc[id];
+    if (st.error) {
+      html += noteBelow(name + ' couldn\'t be reached: ' + esc(st.error));
+      html += '<div class="list"><button class="list-row" data-act="svc-retry" data-id="' + esc(id) + '" data-key="svc-retry"><span class="label">Try again</span>' + icon('chevron', 16) + '</button></div>';
+      return html;
+    }
+    if (!st.linked) {
+      html += '<form class="user-form" data-act="svc-link-form" data-id="' + esc(id) + '">' +
+        st.fields.map((f) =>
+          '<div class="field"><label for="svc-' + esc(f.key) + '">' + esc(f.label) + '</label>' +
+          '<input id="svc-' + esc(f.key) + '" name="' + esc(f.key) + '" type="' + esc(f.type === 'email' ? 'email' : f.type === 'password' ? 'password' : 'text') + '"' +
+          (f.type === 'email' ? ' autocomplete="email"' : f.type === 'password' ? ' autocomplete="current-password"' : '') +
+          ' data-key="svc-' + esc(id) + '-' + esc(f.key) + '"></div>' +
+          (f.hint ? '<p class="note" style="text-align:left;margin:-4px 0 10px;max-width:none">' + esc(f.hint) + '</p>' : '')
+        ).join('') +
+        (S.gateError ? '<p class="gate error">' + esc(S.gateError) + '</p>' : '') +
+        '<button class="btn" type="submit" data-key="svc-link-save"' + (S.accountBusy ? ' disabled' : '') + '>' +
+        (S.accountBusy ? 'Linking ' + esc(name) + '\u2026' : 'Link account') + '</button></form>';
+      html += noteBelow(esc(st.note || ('Signs in to ' + name + ' and tests it before saving. Credentials are stored encrypted and never shown.')));
+      return html;
+    }
+    html += '<div class="list"><div class="list-row"><span class="label">Account linked</span><span class="value">' + esc(st.label || name) + '</span></div>' +
+      '<button class="list-row" data-act="svc-unlink" data-id="' + esc(id) + '" data-key="svc-unlink"><span class="label">' +
+      (S.svcUnlinkArmed === id ? 'Tap again to unlink' : 'Unlink account') + '</span>' + icon('chevron', 16) + '</button></div>';
+    const homes = (S.data && S.data.homes) || [];
+    if (!st.devices.length) {
+      html += noteBelow('No ' + esc(name) + ' devices found in this account yet.');
+      return html;
+    }
+    html += '<h2 class="section-title">Devices</h2><div class="list">' + st.devices.map((d) => {
+      if (!d.supported) {
+        return '<div class="list-row" data-key="svc-' + esc(d.id) + '"><span class="label">' + esc(d.name) +
+          '<span class="floor-count">' + esc(d.product || '') + ' \u00b7 not supported yet</span></span></div>';
+      }
+      const cur = svcHomeOf(id, d.id);
+      return '<div class="list-row" data-key="svc-' + esc(d.id) + '"><span class="label">' + esc(d.name) +
+        '<span class="floor-count">' + (d.online ? 'Online' : 'Offline') + (d.product ? ' \u00b7 ' + esc(d.product) : '') + '</span></span>' +
+        '<select data-act="svc-home" data-svc="' + esc(id) + '" data-id="' + esc(d.id) + '" aria-label="Home for ' + esc(d.name) + '">' +
+        '<option value=""' + (cur ? '' : ' selected') + '>Not in a home</option>' +
+        homes.map((h) => '<option value="' + esc(h.id) + '"' + (cur === h.id ? ' selected' : '') + '>' + esc(h.name) + '</option>').join('') +
+        '</select></div>';
+    }).join('') + '</div>';
+    html += noteBelow('Each device shows in the home you pick. ' + esc(name) + ' devices work in scenes and automations from this app.');
     return html;
   }
 
@@ -7689,7 +7825,7 @@ function kClockPicker() {
 
   // Gentle page transitions: deeper screens slide in from the right, going back slides from the left,
   // switching tabs fades. Skipped after a swipe-back (it already animated) and for reduced motion.
-  const DEPTH = { devices: 1, scenes: 1, me: 1, device: 2, 'scene-edit': 2, 'auto-edit': 2, icons: 2, changelog: 3, activity: 2, backgrounds: 3, history: 2, people: 2, appearance: 2, settings: 2, about: 2, attention: 2, kiosk: 2, account: 2, admin: 2, services: 2, ewelink: 3, tapo: 3 };
+  const DEPTH = { devices: 1, scenes: 1, me: 1, device: 2, 'scene-edit': 2, 'auto-edit': 2, icons: 2, changelog: 3, activity: 2, backgrounds: 3, history: 2, people: 2, appearance: 2, settings: 2, about: 2, attention: 2, kiosk: 2, account: 2, admin: 2, services: 2, ewelink: 3, tapo: 3, service: 3 };
   let skipAnim = false;
   function animateRoute(from, to, isWide) {
     if (skipAnim) { skipAnim = false; return; }
@@ -7849,6 +7985,8 @@ function kClockPicker() {
       mainHtml = ewelinkView();
     } else if (r.view === 'tapo') {
       mainHtml = tapoView();
+    } else if (r.view === 'service') {
+      mainHtml = serviceView(r.id);
     } else if (r.view === 'account') {
       mainHtml = accountView();
     } else if (r.view === 'admin') {
@@ -8387,6 +8525,8 @@ function kClockPicker() {
       case 'ewelink-retry': S.ewelink = null; loadEwelink(); break;
       case 'tapo-unlink': tapoUnlink(); break;
       case 'tapo-retry': S.tapo = null; loadTapo(); break;
+      case 'svc-unlink': serviceUnlink(id); break;
+      case 'svc-retry': delete S.svc[id]; loadService(id); break;
       case 'invite-accept': case 'invite-decline': case 'invite-leave': {
         const act = el.dataset.act;
         if (act === 'invite-leave' && S.leaveArmed !== id) {
@@ -8595,6 +8735,7 @@ function kClockPicker() {
     }
     if (act === 'ewelink-home') { setEwelinkHome(el.dataset.id, el.value); return; }
     if (act === 'tapo-home') { setTapoHome(el.dataset.id, el.value); return; }
+    if (act === 'svc-home') { setSvcHome(el.dataset.svc, el.dataset.id, el.value); return; }
     const d = el.dataset.id ? findDevice(el.dataset.id) : null;
     if (LIVE_PREFIX[act]) S.dragging = false;
     if (['hue', 'sat', 'cbright'].includes(act)) {
@@ -8688,6 +8829,20 @@ function kClockPicker() {
         await api('tapo', { method: 'POST', body: { action: 'link', email: form.elements.email.value.trim(), password: form.elements.password.value } });
         toast('Tapo linked');
         S.tapo = null; loadTapo();
+      } catch (err) { S.gateError = err.message; }
+      S.accountBusy = false; render();
+      return;
+    }
+    if (form.dataset.act === 'svc-link-form') {
+      e.preventDefault();
+      const svcId = form.dataset.id;
+      const creds = {};
+      for (const el of form.elements) if (el.name) creds[el.name] = el.value.trim();
+      S.accountBusy = true; S.gateError = ''; render();
+      try {
+        await api('service', { method: 'POST', body: { s: svcId, action: 'link', creds } });
+        toast(svcName(svcId) + ' linked');
+        delete S.svc[svcId]; S.svcList = null; loadService(svcId);
       } catch (err) { S.gateError = err.message; }
       S.accountBusy = false; render();
       return;
@@ -9330,6 +9485,9 @@ function kClockPicker() {
         { id: 'ew-1000000001', name: 'USB Adapter', category: 'cz', product: 'Smatrul USB adapter', online: true, room: 'Living room', status: { switch_1: false, switch_2: true }, ew: true },
         { id: 'tp-2000000001', name: 'Desk plug', category: 'cz', product: 'Tapo P110', online: true, room: 'Living room', status: { switch_1: true, cur_power: 421 }, tp: true, kind: 'plug', supported: true },
         { id: 'tp-2000000002', name: 'Reading bulb', category: 'dj', product: 'Tapo L530', online: true, room: 'Bedroom', status: { switch_led: true, work_mode: 'colour', bright_value_v2: 700, colour_data_v2: { h: 32, s: 800, v: 700 } }, tp: true, kind: 'light', supported: true },
+        { id: 'gv-H6008_AA11', name: 'Govee strip', category: 'dj', product: 'Govee H6008', online: true, room: 'Living room', status: { switch_led: true, work_mode: 'colour', bright_value_v2: 600, colour_data_v2: { h: 160, s: 800, v: 600 } }, svc: 'govee', kind: 'light', supported: true },
+        { id: 'hu-1', name: 'Hue bulb', category: 'dj', product: 'Philips Hue', online: true, room: 'Bedroom', status: { switch_led: false, work_mode: 'white', bright_value_v2: 500, temp_value_v2: 300 }, svc: 'hue', kind: 'light', supported: true },
+        { id: 'se-pod1', name: 'Bedroom AC', category: 'kt', product: 'Sensibo Sky', online: true, room: 'Bedroom', status: { switch: true, temp_set: 24, temp_current: 26, mode: 'cold' }, svc: 'sensibo', kind: 'ac', supported: true },
         { id: 'ir1', name: 'Study AC', category: 'infrared_ac', product: 'IR remote', online: true, room: 'Bedroom', status: {}, ir: { hub: 'hub1', categoryId: 5, ac: true, brand: 'Daikin', state: { power: false, mode: 0, temp: 24, wind: 0 } } },
         { id: 'ir2', name: 'Living room TV', category: 'infrared_tv', product: 'IR remote', online: true, room: 'Living room', status: {}, ir: { hub: 'hub1', categoryId: 2, ac: false, brand: 'Samsung' } },
         { id: 'bh1', home: 'h2', name: 'Patio lights', category: 'dj', product: 'Smart bulb', online: true, room: 'Patio', status: { switch_led: true, work_mode: 'white', bright_value_v2: 600, temp_value_v2: 0 } },
@@ -9381,6 +9539,22 @@ function kClockPicker() {
     const demoIcons = { dev2: 'photocolumn', dev11: 'photodonut', dev8: 'phototable' };
     const demoEwelinkHomes = { h1: ['ew-1000000001'] };  // eWeLink devices assigned to each demo home
     const demoTapoHomes = { h1: ['tp-2000000001', 'tp-2000000002'] };
+    const demoSvcHomes = { govee: { h1: ['gv-H6008_AA11'] }, hue: { h1: ['hu-1'] }, sensibo: { h1: ['se-pod1'] } };
+    const demoSvcFields = {
+      govee: [{ key: 'apiKey', label: 'Govee API key', type: 'password', required: true, hint: 'Apply in the Govee Home app: Settings > About Us > Apply for API Key.' }],
+      switchbot: [{ key: 'token', label: 'SwitchBot token', type: 'password', required: true }, { key: 'secret', label: 'SwitchBot secret', type: 'password', required: true }],
+      lifx: [{ key: 'token', label: 'LIFX token', type: 'password', required: true }],
+      shelly: [{ key: 'authKey', label: 'Shelly cloud auth key', type: 'password', required: true }, { key: 'server', label: 'Shelly server', type: 'text', required: true }],
+      smartthings: [{ key: 'token', label: 'SmartThings token', type: 'password', required: true }],
+      hue: [{ key: 'clientId', label: 'Hue client ID', type: 'text', required: true }, { key: 'clientSecret', label: 'Hue client secret', type: 'password', required: true }, { key: 'authCode', label: 'Authorization code', type: 'text', required: false }, { key: 'redirectUri', label: 'Callback URL', type: 'text', required: false }, { key: 'refreshToken', label: 'Hue refresh token', type: 'password', required: false }],
+      wiz: [],
+      meross: [{ key: 'email', label: 'Meross email', type: 'email', required: true }, { key: 'password', label: 'Meross password', type: 'password', required: true }],
+      yeelight: [{ key: 'email', label: 'Xiaomi email', type: 'email', required: true }, { key: 'password', label: 'Xiaomi password', type: 'password', required: true }, { key: 'region', label: 'Region (sg, de, us, cn)', type: 'text', required: false }],
+      aqara: [{ key: 'email', label: 'Aqara email', type: 'email', required: true }, { key: 'password', label: 'Aqara password', type: 'password', required: true }],
+      sensibo: [{ key: 'apiKey', label: 'Sensibo API key', type: 'password', required: true }],
+      tado: [{ key: 'deviceCode', label: 'Device code', type: 'text', required: false }, { key: 'refreshToken', label: 'tado refresh token', type: 'password', required: false }],
+      roborock: [{ key: 'email', label: 'Roborock email', type: 'email', required: true }, { key: 'password', label: 'Roborock password', type: 'password', required: false }, { key: 'emailCode', label: 'Email code', type: 'text', required: false }]
+    };
     const demoTimers = {};
     const demoAct = [
       { at: Date.now() - 5 * 60000, who: 'Sam', text: 'turned off Kettle plug', home: true },
@@ -9399,7 +9573,7 @@ function kClockPicker() {
         const homeId = db.homes.some((h) => m && h.id === decodeURIComponent(m[1])) ? decodeURIComponent(m[1]) : 'h1';
         const out = clone(db);
         out.homeId = homeId;
-        out.devices = out.devices.filter((d) => d.id.startsWith('ew-') ? (demoEwelinkHomes[homeId] || []).includes(d.id) : d.id.startsWith('tp-') ? (demoTapoHomes[homeId] || []).includes(d.id) : (d.home || 'h1') === homeId);
+        out.devices = out.devices.filter((d) => d.id.startsWith('ew-') ? (demoEwelinkHomes[homeId] || []).includes(d.id) : d.id.startsWith('tp-') ? (demoTapoHomes[homeId] || []).includes(d.id) : d.svc ? ((demoSvcHomes[d.svc] || {})[homeId] || []).includes(d.id) : (d.home || 'h1') === homeId);
         out.rooms = homeId === 'h1' ? db.rooms : ['Patio', 'Garden'];
         // Demo rooms get stable ids, like the live state response's roomList.
         out.roomList = out.rooms.map((name, i) => ({ id: 'demo-' + (i + 1), name }));
@@ -9409,6 +9583,7 @@ function kClockPicker() {
         out.me = { id: 'owner', name: 'Owner', role: 'admin', owner: true };
         out.sync = true;
         out.settings = { icons: Object.assign({}, demoIcons), ewelinkHomes: { [homeId]: (demoEwelinkHomes[homeId] || []).slice() }, tapoHomes: { [homeId]: (demoTapoHomes[homeId] || []).slice() } };
+        for (const [svcId, homes] of Object.entries(demoSvcHomes)) out.settings[svcId + 'Homes'] = { [homeId]: (homes[homeId] || []).slice() };
         out.at = Date.now();
         return out;
       }
@@ -9543,6 +9718,17 @@ function kClockPicker() {
         if (opts && opts.method === 'POST' && b.action === 'unlink') return { ok: true };
         return { linked: true, appConfigured: true, email: 'demo@example.com' };
       }
+      if (path === 'service' || path.startsWith('service?')) {
+        const svcId = (path.match(/[?&]s=([^&]+)/) || [])[1] || b.s || '';
+        if (!svcId) return { services: SVC_LIST.map(([id, name]) => ({ id, name, linked: !!demoSvcHomes[id], label: demoSvcHomes[id] ? 'demo@example.com' : null })) };
+        if (opts && opts.method === 'POST' && b.action === 'devices') {
+          return { devices: db.devices.filter((x) => x.svc === svcId).map((x) => ({ id: x.id, name: x.name, online: x.online, product: x.product, kind: x.kind, supported: true, homeId: Object.keys(demoSvcHomes[svcId] || {}).find((h) => (demoSvcHomes[svcId][h] || []).includes(x.id)) || null })) };
+        }
+        if (opts && opts.method === 'POST' && b.action === 'link') { demoSvcHomes[svcId] = demoSvcHomes[svcId] || {}; return { ok: true, linked: true, label: 'demo@example.com' }; }
+        if (opts && opts.method === 'POST' && b.action === 'unlink') { delete demoSvcHomes[svcId]; return { ok: true }; }
+        return { id: svcId, name: svcName(svcId), linked: !!demoSvcHomes[svcId], label: demoSvcHomes[svcId] ? 'demo@example.com' : null,
+          fields: demoSvcFields[svcId] || [], note: 'Demo: linking is simulated with sample devices.' };
+      }
       if (path === 'settings') {
         Object.entries((b.icons) || {}).forEach(([k, v]) => { if (v === null) delete demoIcons[k]; else demoIcons[k] = v; });
         if (b.ewelinkHomes && typeof b.ewelinkHomes === 'object') {
@@ -9552,6 +9738,14 @@ function kClockPicker() {
         if (b.tapoHomes && typeof b.tapoHomes === 'object') {
           const h = b.tapoHomes, ids = Array.isArray(h.ids) ? h.ids.slice() : [];
           if (ids.length) demoTapoHomes[h.homeId] = ids; else delete demoTapoHomes[h.homeId];
+        }
+        for (const [svcId] of SVC_LIST) {
+          const h = b[svcId + 'Homes'];
+          if (h && typeof h === 'object') {
+            demoSvcHomes[svcId] = demoSvcHomes[svcId] || {};
+            const ids = Array.isArray(h.ids) ? h.ids.slice() : [];
+            if (ids.length) demoSvcHomes[svcId][h.homeId] = ids; else delete demoSvcHomes[svcId][h.homeId];
+          }
         }
         return { icons: demoIcons };
       }

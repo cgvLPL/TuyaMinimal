@@ -69,8 +69,7 @@ async function requireDevicesInHome(user, homeId, deviceIds) {
   const allowed = await allowedDeviceIds({ role: 'admin', guest: true, homes: [String(homeId)] });
   try {
     const settings = await require('./store').getJSON('settings', {});
-    for (const id of ((settings.ewelinkHomes || {})[homeId] || [])) allowed.add(String(id));
-    for (const id of ((settings.tapoHomes || {})[homeId] || [])) allowed.add(String(id));
+    for (const id of require('./services').assignedIds(settings, homeId)) allowed.add(id);
   } catch (e) { /* no settings: no eWeLink device is assigned here */ }
   for (const id of wanted) {
     if (!allowed.has(id)) {

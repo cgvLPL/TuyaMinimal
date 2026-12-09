@@ -41,17 +41,25 @@ function cleanActions(list) {
     // may also set brightness / colour temperature / colour (Tuya-style codes).
     if (a.action_executor === 'ewIssue') {
       const id = String(a.entity_id || '');
-      if (!/^(ew|tp)-[A-Za-z0-9_-]{1,64}$/.test(id)) throw bad('Invalid eWeLink/Tapo device.');
+      const svcPrefixes = require('./services').PREFIXES;
+      const isSvc = svcPrefixes.some((p) => id.startsWith(p));
+      if (!/^(ew|tp)-[A-Za-z0-9_-]{1,64}$/.test(id) && !(isSvc && /^[A-Za-z0-9_-]{1,64}$/.test(id))) {
+        throw bad('Invalid external-service device.');
+      }
       action.entity_id = id;
       const props = a.executor_property || {};
       if (typeof props !== 'object' || Array.isArray(props)) throw bad('Invalid action.');
       action.executor_property = {};
       for (const [k, v] of Object.entries(props)) {
-        if (id.startsWith('tp-')) {
-          const okProp = (/^switch(_led|_1)?$/.test(k) && typeof v === 'boolean')
+        if (id.startsWith('tp-') || isSvc) {
+          const okProp = (/^switch(_led|_(usb)?\d+)?$/.test(k) && typeof v === 'boolean')
             || (/^(bright|temp)_value(_v2)?$/.test(k) && typeof v === 'number' && v >= 0 && v <= 1000)
-            || (/^colour_data(_v2)?$/.test(k) && v && typeof v === 'object' && ['h','s','v'].every((x) => typeof v[x] === 'number'));
-          if (!okProp) throw bad('Tapo actions can turn switches on/off and set brightness, colour temperature or colour.');
+            || (/^colour_data(_v2)?$/.test(k) && v && typeof v === 'object' && ['h','s','v'].every((x) => typeof v[x] === 'number'))
+            || (k === 'percent_control' && typeof v === 'number' && v >= 0 && v <= 100)
+            || (k === 'control' && ['open', 'close', 'stop'].includes(v))
+            || (k === 'temp_set' && typeof v === 'number' && v >= 5 && v <= 40)
+            || ((k === 'mode' || k === 'fan_speed_enum') && typeof v === 'string' && v.length <= 24);
+          if (!okProp) throw bad('That action isn\'t supported for this service device.');
           action.executor_property[k] = cleanValue(v, 0);
         } else {
           if (!/^switch_(usb)?\d+$/.test(k) || typeof v !== 'boolean') throw bad('eWeLink actions can only turn switches on or off.');

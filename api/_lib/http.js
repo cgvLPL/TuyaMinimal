@@ -61,7 +61,8 @@ function handler(methods, fn, opts) {
           // Role for the home this request targets; without a target home the
           // lowest granted role wins, so a member grant can't borrow admin
           // from another home in the same household.
-          const nested = ['order', 'hidden', 'shown', 'split', 'hiddenChannels', 'ewelinkHomes', 'tapoHomes', 'floors']
+          const nested = ['order', 'hidden', 'shown', 'split', 'hiddenChannels', 'ewelinkHomes', 'tapoHomes', 'floors',
+            ...require('./services').HOMES_KEYS]
             .map((k) => parsedBody[k] && parsedBody[k].homeId).find(Boolean);
           const targetHome = String((req.query && req.query.homeId) || parsedBody.homeId || nested || '');
           const forHome = grants.find((g) => String(g.homeId) === targetHome);

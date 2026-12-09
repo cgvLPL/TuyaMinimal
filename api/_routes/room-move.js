@@ -13,11 +13,13 @@ const { handler, requireId } = require('../_lib/http');
 const access = require('../_lib/access');
 const activity = require('../_lib/activity');
 const store = require('../_lib/store');
+const services = require('../_lib/services');
 const { forget } = require('../_lib/cache');
 
 module.exports = handler(['POST'], async (req, body) => {
   const deviceId = requireId(body.deviceId, 'device');
-  if (!deviceId.startsWith('ew-') && !deviceId.startsWith('tp-')) await access.requireDevice(req.user, deviceId);
+  const svc = services.byPrefix(deviceId);
+  if (!deviceId.startsWith('ew-') && !deviceId.startsWith('tp-') && !svc) await access.requireDevice(req.user, deviceId);
   const homeId = typeof body.homeId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(body.homeId) ? body.homeId : null;
   const roomId = typeof body.roomId === 'string' && /^\d{1,20}$/.test(body.roomId) ? body.roomId : null;
   const fromRoomId = typeof body.fromRoomId === 'string' && /^\d{1,20}$/.test(body.fromRoomId) ? body.fromRoomId : null;
@@ -28,8 +30,8 @@ module.exports = handler(['POST'], async (req, body) => {
   // Tuya's room API (it answered "permission deny"). Instead the chosen room is
   // saved as an app-layer override that state.js prefers over the eWeLink
   // room-name match. The device must be assigned to this home first.
-  if (deviceId.startsWith('ew-') || deviceId.startsWith('tp-')) {
-    const ext = deviceId.startsWith('tp-') ? 'tapo' : 'ewelink';
+  if (deviceId.startsWith('ew-') || deviceId.startsWith('tp-') || svc) {
+    const ext = svc ? svc.id : (deviceId.startsWith('tp-') ? 'tapo' : 'ewelink');
     access.requireHome(req.user, homeId);
     if (!store.enabled()) throw new TuyaError('Sync needs storage. See the README section "Sync and users".', 'no_storage', 503);
     const settings = await store.getJSON('settings', { icons: {} });

@@ -3,6 +3,7 @@ const { call, config } = require('../_lib/tuya');
 const { handler, requireId } = require('../_lib/http');
 const ew = require('../_lib/ewelink');
 const tp = require('../_lib/tapo');
+const services = require('../_lib/services');
 const store = require('../_lib/store');
 
 // The Tuya app saves a readable description next to actions it makes (IR remote buttons and AC
@@ -394,11 +395,29 @@ module.exports = handler(['GET'], async (req) => {
     } catch (e) { warnings.push('Tapo: ' + (e.message || 'could not load devices')); }
   }
 
+  // Generic Other Services devices assigned to this home (2.96.00).
+  let svcDevices = [];
+  if (home && settings) {
+    for (const svc of services.SERVICES) {
+      const assignedList = settings[services.homesKey(svc)] && settings[services.homesKey(svc)][home.id];
+      if (!Array.isArray(assignedList) || !assignedList.length) continue;
+      try {
+        const assigned = new Set(assignedList);
+        const roomOverrides = settings[svc.id + 'Rooms'] || {};
+        for (const d of await services.listDevices(svc)) {
+          if (d.supported === false || !assigned.has(d.id)) continue;
+          const ov = roomOverrides[d.id] ? rooms.find((r) => String(r.id) === String(roomOverrides[d.id])) : null;
+          svcDevices.push(Object.assign({}, d, { svc: svc.id, room: ov ? ov.name : (d.room || ''), roomId: ov ? ov.id : '' }));
+        }
+      } catch (e) { warnings.push(svc.name + ': ' + (e.message || 'could not load devices')); }
+    }
+  }
+
   // A guest only receives settings for their granted home(s) — never the
   // host household's other homes, scenes or eWeLink assignments.
   if (settings && req.user && req.user.guest) {
     const keep = {};
-    for (const k of ['order', 'hidden', 'shown', 'split', 'hiddenChannels', 'floors', 'ewelinkHomes', 'tapoHomes', 'appScenes', 'appAutos']) {
+    for (const k of ['order', 'hidden', 'shown', 'split', 'hiddenChannels', 'floors', 'ewelinkHomes', 'tapoHomes', 'appScenes', 'appAutos', ...services.HOMES_KEYS]) {
       keep[k] = {};
       for (const h of req.user.homes || []) {
         if (settings[k] && settings[k][h] !== undefined) keep[k][h] = settings[k][h];
@@ -406,7 +425,8 @@ module.exports = handler(['GET'], async (req) => {
     }
     settings = Object.assign({}, keep, {
       icons: settings.icons || {}, channelIcons: settings.channelIcons || {},
-      ewelinkRooms: settings.ewelinkRooms || {}, tapoRooms: settings.tapoRooms || {}
+      ewelinkRooms: settings.ewelinkRooms || {}, tapoRooms: settings.tapoRooms || {},
+      ...Object.fromEntries(services.SERVICES.map((s) => [s.id + 'Rooms', settings[s.id + 'Rooms'] || {}]))
     });
   }
 
@@ -423,7 +443,7 @@ module.exports = handler(['GET'], async (req) => {
       const out = pickDevice(d, roomOf, roomIdOf);
       if (!out.room && d.hubRoomFrom) { out.room = roomOf[d.hubRoomFrom] || ''; out.roomId = roomIdOf[d.hubRoomFrom] || ''; }
       return out;
-    }).concat(ewDevices, tpDevices),
+    }).concat(ewDevices, tpDevices, svcDevices),
     scenes,
     automations,
     warnings,

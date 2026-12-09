@@ -8,21 +8,20 @@ const access = require('../_lib/access');
 const activity = require('../_lib/activity');
 const ew = require('../_lib/ewelink');
 const tp = require('../_lib/tapo');
+const services = require('../_lib/services');
 const store = require('../_lib/store');
 const { ewDelayPlan, ewToAutoAction } = require('../_lib/rules');
 
 // Runs eWeLink actions for one home: only devices assigned to the home run;
 // the rest count as failed. Returns the failed count.
 async function runEw(actions, homeId, settings) {
-  const assigned = new Set([
-    ...((settings && settings.ewelinkHomes && settings.ewelinkHomes[homeId]) || []),
-    ...((settings && settings.tapoHomes && settings.tapoHomes[homeId]) || [])
-  ]);
+  const assigned = services.assignedIds(settings, homeId);
   const mine = [], unassigned = [];
   for (const a of actions || []) (assigned.has(a.deviceId) ? mine : unassigned).push(a);
   const r1 = await ew.runActions(mine.filter((a) => String(a.deviceId).startsWith('ew-')));
   const r2 = await tp.runActions(mine.filter((a) => String(a.deviceId).startsWith('tp-')));
-  return unassigned.length + r1.failed.length + r2.failed.length;
+  const r3 = await services.runActions(mine.filter((a) => services.byPrefix(a.deviceId)));
+  return unassigned.length + r1.failed.length + r2.failed.length + r3.failed.length;
 }
 
 module.exports = handler(['POST'], async (req, body) => {
@@ -48,7 +47,7 @@ module.exports = handler(['POST'], async (req, body) => {
     try { failed = await runEw(plan.now, homeId, settings); } catch (e) { failed = plan.now.length; }
     if (plan.later.length) {
       try {
-        const assigned = new Set([...((settings.ewelinkHomes && settings.ewelinkHomes[homeId]) || []), ...((settings.tapoHomes && settings.tapoHomes[homeId]) || [])]);
+        const assigned = services.assignedIds(settings, homeId);
         const pending = await store.getJSON('auto:pending', []);
         for (const g of plan.later) {
           const mine = g.entries.filter((a) => assigned.has(a.deviceId));

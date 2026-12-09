@@ -2,6 +2,10 @@
 
 Newest first. The same list is in the app under **Me → About → Version**.
 
+## 2.96.00
+
+- Other Services, all of them: Govee, SwitchBot, LIFX, Shelly, SmartThings, Philips Hue, Meross, Yeelight / Xiaomi, Aqara, Sensibo, tado and Roborock join eWeLink and Tapo (WiZ is listed too but cannot link: consumer WiZ accounts have no email/password login — anonymous/Google/Apple/Facebook only, local UDP otherwise — so its page explains instead of faking a form; Roborock is read-only state/battery because start/pause/dock run over its MQTT cloud, not HTTPS) under Me → Other Services, each linkable per household (credentials tested live before saving, stored AES-256-GCM-encrypted, unlink wipes; owner household can use env vars instead — see .env.example). Generic framework (`api/_lib/services.js` + `api/_routes/service.js` + one `svc-<id>.js` client per service): devices assigned per home (`settings.<service>Homes`) merge into state as tiles with Tuya-style status, work in scenes/automations via the ewIssue overlay, condition watching in the automation runner, guest-admin cross-home restrictions apply, guests can't manage links. Device lists cached 30 s per household. Official APIs where they exist (Govee/SwitchBot/LIFX/Shelly/SmartThings/Sensibo); unofficial cloud sign-in for WiZ/Meross/Yeelight/Aqara/Roborock; Hue/tado via user-supplied OAuth credentials with refresh-token rotation saved back encrypted. Per-service limits are noted on each link page.
+
 ## 2.95.01
 
 - Me page tidy-up: eWeLink and Tapo move under one **Other Services** row (subtitle shows which are linked, or "None linked"). Other Services lists both with linked email/status; each opens its existing page, back returns to Other Services, then Me.

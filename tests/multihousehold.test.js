@@ -429,6 +429,69 @@ async function call(route, method, body, key, query, headers) {
   r = await call('tapo', 'POST', { action: 'unlink' }, A);
   ok(r.status === 200 && !kv.get('tenant:' + idA).value.tapo, 'A Tapo unlink wipes stored login');
 
+  console.log('generic Other Services (2.96.00): per-service link/isolation/command/unlink');
+  // Client modules are stubbed at the module boundary (protocol shapes are
+  // smoke-tested per client); this proves the shared framework per service:
+  // wrong creds save nothing, creds encrypted, B/owner isolation, assign +
+  // state merge, command dispatch, guest block, unlink wipes.
+  const svcIds = ['govee', 'switchbot', 'lifx', 'shelly', 'smartthings', 'hue',
+    'meross', 'yeelight', 'aqara', 'sensibo', 'tado', 'roborock'];
+  for (const k of Object.keys(process.env)) {
+    if (/^(GOVEE|SWITCHBOT|LIFX|SHELLY|SMARTTHINGS|HUE|MEROSS|XIAOMI|AQARA|SENSIBO|TADO|ROBOROCK)_/.test(k)) delete process.env[k];
+  }
+  const svcCommands = [];
+  for (const svcId of svcIds) {
+    const mod = require('../api/_lib/svc-' + svcId);
+    const devId = mod.prefix + 'dev1';
+    mod.listDevices = async (creds) => {
+      if (Object.values(creds || {}).some((v) => String(v).includes('wrong'))) {
+        const { TuyaError } = require('../api/_lib/tuya');
+        throw new TuyaError(mod.name + ' credentials look wrong.', 'unauthorized', 401);
+      }
+      return [{ id: devId, name: mod.name + ' device', category: 'dj', product: mod.name,
+        online: true, supported: true, kind: 'light', status: { switch_led: true } }];
+    };
+    mod.command = async (creds, rawId, commands) => { svcCommands.push({ svcId, rawId, commands }); return true; };
+    const credsFor = (tag) => Object.fromEntries(mod.fields.map((f) =>
+      [f.key, f.type === 'email' ? svcId + '@example.com'
+        : f.key === 'server' ? 'shelly-123-eu.shelly.cloud'
+        : f.key === 'homeId' ? '12345'
+        : tag + '-secret-' + svcId]));
+    r = await call('service', 'POST', { s: svcId, action: 'link', creds: credsFor('wrong') }, A);
+    ok(r.status === 401, svcId + ': wrong credentials rejected');
+    ok(!(kv.get('tenant:' + idA).value.services || {})[svcId], svcId + ': failed link stored nothing');
+    r = await call('service', 'POST', { s: svcId, action: 'link', creds: credsFor('good') }, A);
+    ok(r.status === 200 && r.body.linked, svcId + ': A links');
+    ok(!JSON.stringify(kv.get('tenant:' + idA).value).includes('good-secret-' + svcId),
+      svcId + ': credentials encrypted at rest');
+    r = await call('service', 'GET', null, B, { s: svcId });
+    ok(r.status === 200 && !r.body.linked, svcId + ': B unlinked (isolation)');
+    r = await call('service', 'GET', null, O, { s: svcId });
+    ok(r.status === 200 && !r.body.linked, svcId + ': owner unlinked (isolation)');
+    await call('settings', 'POST', { [svcId + 'Homes']: { homeId: 'home-uidA123', ids: [devId] } }, A);
+    r = await call('state', 'GET', null, A, { homeId: 'home-uidA123' });
+    ok((r.body.devices || []).some((d) => d.id === devId && d.svc === svcId),
+      svcId + ': assigned device merges into state');
+    r = await call('command', 'POST', { deviceId: devId, commands: [{ code: 'switch_led', value: false }] }, A);
+    ok(r.status === 200 && svcCommands.some((c) => c.svcId === svcId && c.rawId === 'dev1'),
+      svcId + ': command dispatched to client');
+    r = await call('command', 'POST', { deviceId: devId, commands: [{ code: 'switch_led', value: true }] }, B);
+    ok(r.status === 403, svcId + ': B cannot control A device');
+    r = await call('service', 'GET', null, B, { s: svcId }, guestHdr(idA));
+    ok(r.status === 403, svcId + ': guest cannot manage host link');
+    r = await call('settings', 'POST', { [svcId + 'Homes']: { homeId: 'home-uidA123', ids: [] } }, B, null, guestHdr(idA));
+    ok(r.status === 403, svcId + ': guest cannot change ' + svcId + 'Homes');
+    r = await call('service', 'POST', { s: svcId, action: 'unlink' }, A);
+    ok(r.status === 200 && !(kv.get('tenant:' + idA).value.services || {})[svcId],
+      svcId + ': unlink wipes stored credentials');
+    await call('settings', 'POST', { [svcId + 'Homes']: { homeId: 'home-uidA123', ids: [] } }, A);
+  }
+  // WiZ has no consumer email/password login: link must refuse honestly.
+  r = await call('service', 'POST', { s: 'wiz', action: 'link', creds: {} }, A);
+  ok(r.status === 501 && /Google, Apple or Facebook/.test(r.body.error || ''),
+    'wiz: link refuses with honest not-linkable explanation');
+  ok(!(kv.get('tenant:' + idA).value.services || {}).wiz, 'wiz: nothing stored');
+
   console.log('owner admin: household list, disable, sign-up pause');
   r = await call('account', 'POST', { op: 'admin-households' }, A);
   ok(r.status === 403, 'tenant owner cannot list households');

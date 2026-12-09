@@ -9,6 +9,7 @@ const access = require('../_lib/access');
 const { cached } = require('../_lib/cache');
 const ew = require('../_lib/ewelink');
 const tp = require('../_lib/tapo');
+const services = require('../_lib/services');
 
 // Every open screen polls this. Within a couple of seconds they all share one Tuya call.
 const STATUS_TTL = 2500;
@@ -53,6 +54,18 @@ module.exports = handler(['GET'], async (req) => {
       devices[d.id] = { online: d.online, status: d.status };
     }
   } catch (e) { /* Tapo just isn't refreshed this time */ }
+
+  // Generic Other Services (2.96.00): only services with wanted devices poll.
+  for (const svc of services.SERVICES) {
+    if (wanted.size && ![...wanted].some((id) => id.startsWith(svc.prefix))) continue;
+    try {
+      for (const d of await services.listDevices(svc)) {
+        if (d.supported === false) continue;
+        if (wanted.size && !wanted.has(d.id)) continue;
+        devices[d.id] = { online: !!d.online, status: d.status || {} };
+      }
+    } catch (e) { /* that service just isn't refreshed this time */ }
+  }
 
   const irac = {};
   const pairs = String((req.query && req.query.ir) || '').split(',').map((x) => x.split(':'))
