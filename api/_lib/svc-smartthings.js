@@ -1,14 +1,29 @@
-// SmartThings service client (REST API v1) for TuyaMinimal 2.96.00.
-// Auth: personal access token as a Bearer token, created at
-// account.smartthings.com/tokens with device read + execute scopes
-// (r:devices:*, x:devices:*). Devices expose components (main, outlet1, …),
-// each with capabilities (switch, switchLevel, …); status is
-// GET /v1/devices/{id}/status -> components[comp][capability][attr].value,
-// commands are POST /v1/devices/{id}/commands {commands:[{component,
-// capability, command, arguments}]}. Docs: developer.smartthings.com
-// (service-integrations/query-and-list-devices, control-devices).
-// Note: PATs created after 2024-12-30 expire after 24 hours, and Samsung
-// has announced legacy PATs expire 2026-12-15 — the note field says so.
+// SmartThings service client (REST API v1) for TuyaMinimal.
+// Auth, two ways per household:
+//  1. OAuth (recommended, 2.96.02): the household registers its own
+//     SmartThings OAuth app (Developer Workspace project -> Automation ->
+//     OAuth2, or SmartThings CLI `smartthings apps:create`, type
+//     "OAuth-In App") with scopes r:devices:* w:devices:* x:devices:* and a
+//     redirect URI, approves it in the browser, and pastes the one-time
+//     authorization code here. We exchange it at
+//     POST https://api.smartthings.com/oauth/token (HTTP Basic
+//     clientId:clientSecret, form grant_type=authorization_code) for an
+//     access token (~24 h) + single-use rotating refresh token, persist
+//     both encrypted via saveCreds, and auto-refresh (proactively before
+//     expiry, reactively once on 401). Refresh tokens expire after ~29 days
+//     unused, so a household that never opens the app for a month must
+//     re-authorize. Docs: developer.smartthings.com/docs/service-
+//     integrations/oauth and .../token-management.
+//  2. Personal access token (legacy alternative): Bearer token from
+//     account.smartthings.com/tokens. PATs created after 2024-12-30 expire
+//     after 24 hours and legacy PATs expire 2026-12-15, hence OAuth first.
+// Devices expose components (main, outlet1, ...), each with capabilities
+// (switch, switchLevel, ...); status is GET /v1/devices/{id}/status ->
+// components[comp][capability][attr].value, commands are
+// POST /v1/devices/{id}/commands {commands:[{component, capability,
+// command, arguments}]}. WiZ lights linked into SmartThings (WiZ app
+// Settings -> Integrations -> SmartThings) arrive here as ordinary
+// switch/switchLevel/colorControl/colorTemperature devices.
 const crypto = require('crypto');
 const { TuyaError } = require('./tuya');
 
@@ -17,22 +32,132 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
 function credsOf(creds) {
-  const token = creds && String(creds.token || '').trim();
-  if (!token) throw new TuyaError('SmartThings is not linked. Add your personal access token in Me.', 'not_linked', 401);
-  return { token };
+  const c = creds || {};
+  const out = {
+    token: String(c.token || '').trim(),
+    clientId: String(c.clientId || '').trim(),
+    clientSecret: String(c.clientSecret || '').trim(),
+    authCode: String(c.authCode || '').trim(),
+    redirectUri: String(c.redirectUri || '').trim(),
+    refreshToken: String(c.refreshToken || '').trim(),
+    accessToken: String(c.accessToken || '').trim(),
+    accessExpiresAt: Number(c.accessExpiresAt) || 0,
+    installedAppId: String(c.installedAppId || '').trim()
+  };
+  if (out.clientId || out.clientSecret || out.authCode || out.refreshToken) {
+    if (!out.clientId || !out.clientSecret) {
+      throw new TuyaError('SmartThings OAuth needs both your app Client ID and Client Secret (or use a personal access token instead).', 'not_linked', 401);
+    }
+    if (!out.authCode && !out.refreshToken && !out.accessToken) {
+      throw new TuyaError('SmartThings OAuth needs an authorization code: approve your app in the browser (see the setup note) and paste the code from the redirect URL — codes expire in about a minute, so have this form ready first.', 'not_linked', 401);
+    }
+    out.oauth = true;
+    return out;
+  }
+  if (!out.token) {
+    throw new TuyaError('SmartThings is not linked. Add your OAuth app details (recommended) or a personal access token in Me > Other Services.', 'not_linked', 401);
+  }
+  return out;
 }
-const keyOf = (c) => crypto.createHash('sha256').update(c.token).digest('hex');
+const keyOf = (c) => crypto.createHash('sha256')
+  .update(c.oauth ? [c.clientId, c.clientSecret, c.refreshToken, c.authCode].join('|') : c.token)
+  .digest('hex');
 
-async function call(creds, method, path, bodyObj) {
+// OAuth token cache, keyed by a hash of the credentials that produced it so
+// households never share tokens on a warm serverless instance. Pending map
+// dedupes parallel exchanges (refresh tokens are single-use: two parallel
+// refreshes would invalidate each other).
+const tokenCache = new Map(); // hash -> {accessToken, refreshToken, expiresAt}
+const tokenPending = new Map();
+
+async function tokenRequest(c, form) {
+  let res;
+  try {
+    res = await globalThis.fetch(HOST + '/oauth/token', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Basic ' + Buffer.from(c.clientId + ':' + c.clientSecret).toString('base64'),
+        Accept: 'application/json',
+        'Content-Type': 'application/x-www-form-urlencoded'
+      },
+      body: new URLSearchParams(form).toString(),
+      signal: AbortSignal.timeout(10000)
+    });
+  } catch (e) {
+    if (e && (e.name === 'TimeoutError' || e.name === 'AbortError')) {
+      throw new TuyaError('SmartThings took too long to answer. Try again in a moment.', 'timeout', 504);
+    }
+    throw new TuyaError('Could not reach SmartThings.', 'network', 502);
+  }
+  let json = null;
+  try { json = await res.json(); } catch (e) { /* handled below */ }
+  if (!res.ok || !json || !json.access_token) {
+    const detail = (json && (json.error_description || json.error)) || ('HTTP ' + res.status);
+    throw new TuyaError('SmartThings rejected the OAuth credentials (' + detail + '). Check the Client ID/Secret and redirect URL, and use a fresh authorization code — codes expire in about a minute and can only be used once.', 'unauthorized', 401);
+  }
+  return json;
+}
+
+// Resolve a usable Bearer token: PAT as-is, or OAuth access token
+// (exchanging/refreshing + persisting the rotated pair via saveCreds).
+function bearerFor(creds, saveCreds, forceRefresh) {
+  const c = credsOf(creds);
+  if (!c.oauth) return Promise.resolve(c.token);
+  const key = keyOf(c);
+  if (!tokenPending.has(key)) {
+    tokenPending.set(key, bearerInner(c, saveCreds, forceRefresh)
+      .finally(() => tokenPending.delete(key)));
+  }
+  return tokenPending.get(key);
+}
+async function bearerInner(c, saveCreds, forceRefresh) {
+  const key = keyOf(c);
+  const cached = tokenCache.get(key);
+  if (!forceRefresh && cached && cached.accessToken && cached.expiresAt > Date.now() + 60000) {
+    return cached.accessToken;
+  }
+  if (!forceRefresh && c.accessToken && c.accessExpiresAt > Date.now() + 60000) {
+    tokenCache.set(key, { accessToken: c.accessToken, refreshToken: c.refreshToken, expiresAt: c.accessExpiresAt });
+    return c.accessToken;
+  }
+  const refreshToken = (cached && cached.refreshToken) || c.refreshToken;
+  let tok;
+  if (refreshToken) {
+    tok = await tokenRequest(c, { grant_type: 'refresh_token', refresh_token: refreshToken, client_id: c.clientId });
+  } else {
+    const form = { grant_type: 'authorization_code', code: c.authCode, client_id: c.clientId };
+    if (c.redirectUri) form.redirect_uri = c.redirectUri;
+    tok = await tokenRequest(c, form);
+  }
+  const expiresAt = Date.now() + (Number(tok.expires_in) || 86399) * 1000;
+  const next = {
+    accessToken: tok.access_token,
+    refreshToken: tok.refresh_token || refreshToken,
+    expiresAt
+  };
+  tokenCache.set(key, next);
+  if (typeof saveCreds === 'function') {
+    // Persist the rotated pair; the one-time code is spent.
+    await saveCreds(Object.assign({}, c, {
+      accessToken: next.accessToken, refreshToken: next.refreshToken,
+      accessExpiresAt: expiresAt, authCode: '',
+      installedAppId: tok.installed_app_id || c.installedAppId || ''
+    }));
+  }
+  return next.accessToken;
+}
+
+async function call(creds, saveCreds, method, path, bodyObj, retried) {
   const c = credsOf(creds);
   // Pagination links come back as absolute URLs; only ever follow our host.
   const url = path.startsWith('https://') ? path : HOST + path;
   if (!url.startsWith(HOST + '/')) throw new TuyaError('SmartThings returned an unexpected link.', 'bad_response', 502);
+  const bearer = await bearerFor(c, saveCreds, false);
   let res;
   try {
     res = await globalThis.fetch(url, {
       method,
-      headers: { Authorization: 'Bearer ' + c.token, Accept: 'application/json', 'Content-Type': 'application/json' },
+      headers: { Authorization: 'Bearer ' + bearer, Accept: 'application/json', 'Content-Type': 'application/json' },
       body: bodyObj === undefined ? undefined : JSON.stringify(bodyObj),
       signal: AbortSignal.timeout(10000)
     });
@@ -45,7 +170,16 @@ async function call(creds, method, path, bodyObj) {
   let json = null;
   try { json = await res.json(); } catch (e) { /* handled below */ }
   if (res.status === 401 || res.status === 403) {
-    throw new TuyaError('SmartThings rejected the token — it may have expired (new personal access tokens last 24 hours). Create a fresh one at account.smartthings.com/tokens.', 'unauthorized', 401);
+    // OAuth access tokens live ~24 h; one forced refresh + retry covers a
+    // token revoked/expired earlier than its recorded expiry.
+    if (c.oauth && !retried) {
+      tokenCache.delete(keyOf(c));
+      await bearerFor(c, saveCreds, true);
+      return call(c, saveCreds, method, path, bodyObj, true);
+    }
+    throw new TuyaError(c.oauth
+      ? 'SmartThings rejected the OAuth sign-in — the refresh token may have expired (about 29 days unused). Approve your app again and paste a fresh authorization code.'
+      : 'SmartThings rejected the token — it may have expired (new personal access tokens last 24 hours). Create a fresh one at account.smartthings.com/tokens, or switch to OAuth above.', 'unauthorized', 401);
   }
   if (res.status === 429) throw new TuyaError('SmartThings is rate-limiting requests. Try again in a moment.', 'rate_limited', 429);
   if (!res.ok || !json || typeof json !== 'object') {
@@ -178,12 +312,12 @@ function statusOf(cls, components) {
 // re-listing. 30 s, keyed by a hash of the token.
 const inventories = new Map();
 
-async function listDevices(creds) {
+async function listDevices(creds, saveCreds) {
   const c = credsOf(creds);
   const devices = [];
   let path = '/v1/devices';
   for (let page = 0; page < 10 && path; page++) {
-    const body = await call(c, 'GET', path);
+    const body = await call(c, saveCreds, 'GET', path);
     if (Array.isArray(body.items)) devices.push(...body.items);
     path = body._links && body._links.next && body._links.next.href;
   }
@@ -201,7 +335,7 @@ async function listDevices(creds) {
       let status = {};
       if (cls.supported) {
         try {
-          const body = await call(c, 'GET', '/v1/devices/' + encodeURIComponent(d.deviceId) + '/status');
+          const body = await call(c, saveCreds, 'GET', '/v1/devices/' + encodeURIComponent(d.deviceId) + '/status');
           status = statusOf(cls, body.components || {});
         } catch (err) {
           if (err instanceof TuyaError && err.status === 401) throw err;
@@ -225,14 +359,14 @@ async function listDevices(creds) {
   return out;
 }
 
-async function command(creds, rawId, commands) {
+async function command(creds, rawId, commands, saveCreds) {
   const c = credsOf(creds);
   if (!/^[A-Za-z0-9_-]{1,60}$/.test(String(rawId || ''))) {
     throw new TuyaError('Unknown SmartThings device.', 'bad_request', 400);
   }
   let inv = inventories.get(keyOf(c));
   if (!inv || inv.at < Date.now() - 30000 || !inv.byId.has(String(rawId))) {
-    await listDevices(c);
+    await listDevices(c, saveCreds);
     inv = inventories.get(keyOf(c));
   }
   const cls = inv && inv.byId.get(String(rawId));
@@ -291,7 +425,7 @@ async function command(creds, rawId, commands) {
     // work_mode alone and anything unknown: ignored.
   }
   if (!batch.length) throw new TuyaError('Nothing to do for that SmartThings device.', 'bad_request', 400);
-  const body = await call(c, 'POST', '/v1/devices/' + encodeURIComponent(rawId) + '/commands', { commands: batch });
+  const body = await call(c, saveCreds, 'POST', '/v1/devices/' + encodeURIComponent(rawId) + '/commands', { commands: batch });
   const results = Array.isArray(body.results) ? body.results : [];
   if (results.length && results.every((r) => r && r.status === 'FAILED')) {
     throw new TuyaError('SmartThings could not run that command on the device.', 'bad_response', 502);
@@ -304,11 +438,23 @@ module.exports = {
   name: 'SmartThings',
   prefix: 'st-',
   fields: [
-    { key: 'token', label: 'SmartThings token', type: 'password', required: true, hint: 'Create a personal access token at account.smartthings.com/tokens with device read and execute scopes (r:devices:*, x:devices:*)' }
+    { key: 'clientId', label: 'OAuth app Client ID', type: 'text', required: false, hint: 'Recommended: from your own SmartThings OAuth app (see note). Leave the OAuth fields blank to use a token instead.' },
+    { key: 'clientSecret', label: 'OAuth app Client Secret', type: 'password', required: false },
+    { key: 'authCode', label: 'Authorization code (one-time)', type: 'password', required: false, hint: 'Approve your app in the browser (see note), then paste the code= value from the redirect URL straight away — codes expire in about a minute. Exchanged once for tokens that refresh themselves.' },
+    { key: 'redirectUri', label: 'Redirect URL', type: 'text', required: false, hint: 'Exactly the redirect URI registered on your OAuth app, e.g. https://oauth.pstmn.io/v1/callback' },
+    { key: 'refreshToken', label: 'Refresh token (instead of a code)', type: 'password', required: false, hint: 'Only if you already obtained one elsewhere. It rotates on every refresh and is re-saved automatically.' },
+    { key: 'token', label: 'Personal access token (alternative)', type: 'password', required: false, hint: 'From account.smartthings.com/tokens with device read + execute scopes (r:devices:*, x:devices:*). New tokens expire after 24 hours — OAuth above lasts.' }
   ],
-  env: { token: 'SMARTTHINGS_TOKEN' },
-  note: 'Lights, plugs, locks, shades, thermostats/ACs and sensors from your SmartThings account, mapped by capability. Heads-up: new personal access tokens expire after 24 hours (legacy ones on 15 Dec 2026), so this link needs a fresh token when it stops working.',
-  labelOf: () => 'Token linked',
+  env: {
+    clientId: 'SMARTTHINGS_CLIENT_ID',
+    clientSecret: 'SMARTTHINGS_CLIENT_SECRET',
+    authCode: 'SMARTTHINGS_AUTH_CODE',
+    redirectUri: 'SMARTTHINGS_REDIRECT_URI',
+    refreshToken: 'SMARTTHINGS_REFRESH_TOKEN',
+    token: 'SMARTTHINGS_TOKEN'
+  },
+  note: 'Lights (including WiZ lights linked into SmartThings), plugs, locks, shades, thermostats/ACs and sensors from your SmartThings account, mapped by capability. Recommended sign-in is OAuth, because personal access tokens now expire after 24 hours: 1) Create your own free SmartThings OAuth app — developer.smartthings.com, sign in with your Samsung account, create a project, then Automation → OAuth2 (if that option is missing, use the SmartThings CLI: smartthings apps:create, type "OAuth-In App"). Set the redirect URI to https://oauth.pstmn.io/v1/callback (or any https URL whose address bar you can read) and scopes r:devices:* w:devices:* x:devices:*, then copy the Client ID + Client Secret. 2) Fill in Client ID, Client Secret and Redirect URL here first, then in a browser open https://api.smartthings.com/oauth/authorize?client_id=YOUR_CLIENT_ID&scope=r:devices:*+w:devices:*+x:devices:*&response_type=code&redirect_uri=YOUR_REDIRECT_URL , sign in and approve. 3) Copy the code= value from the redirect address bar into "Authorization code" and save immediately — codes expire in about a minute. Tokens then refresh themselves (re-approve only if unused for about a month). Or skip OAuth and paste a personal access token instead, accepting the 24-hour expiry.',
+  labelOf: (c) => (c && (c.clientId || c.refreshToken) ? 'OAuth linked' : 'Token linked'),
   listDevices,
   command
 };

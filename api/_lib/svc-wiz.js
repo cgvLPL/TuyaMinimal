@@ -12,13 +12,23 @@
 // ecosystem (pywizlight, Home Assistant's wiz integration, wiz CLIs) is
 // local UDP JSON on port 38899, unreachable from serverless.
 //
-// So this module implements the shared service interface honestly: it
-// never fakes a login or a device list, and every operation fails with a
-// clear, user-facing explanation. If WiZ ever ships an email/password or
-// OAuth flow for consumer homes, this is the file to fill in; the status
-// mapping would be light 'dj' (switch_led / work_mode / bright_value_v2 /
-// temp_value_v2 / colour_data_v2) and plug 'cz' (switch_1, cur_power),
-// matching the local getPilot fields state/dimming/temp/r/g/b.
+// Working route (2.96.02): WiZ's own SmartThings integration. In the WiZ
+// app, Settings -> Integrations -> SmartThings shows a one-time code
+// (valid ~5 minutes) that links the WiZ home into a SmartThings account;
+// the lights then appear in SmartThings as ordinary switch / switchLevel /
+// colorControl / colorTemperature devices and are controlled here through
+// the SmartThings service (svc-smartthings.js), OAuth sign-in recommended
+// because SmartThings personal access tokens expire after 24 hours.
+// Caveat: one WiZ home per SmartThings account.
+//
+// So this module still implements the shared service interface honestly:
+// no direct login is faked, link/list/command refuse with 501, and the
+// page guides the user through the SmartThings route instead. If WiZ ever
+// ships an email/password or OAuth flow for consumer homes, this is the
+// file to fill in; the status mapping would be light 'dj' (switch_led /
+// work_mode / bright_value_v2 / temp_value_v2 / colour_data_v2) and plug
+// 'cz' (switch_1, cur_power), matching the local getPilot fields
+// state/dimming/temp/r/g/b.
 //
 // Sources:
 // - WiZ V2 help centre, "3rd party sign-in" (anonymous account; Google /
@@ -32,8 +42,20 @@
 const { TuyaError } = require('./tuya');
 
 const NOT_LINKABLE =
-  'WiZ accounts sign in with Google, Apple or Facebook — there is no WiZ ' +
-  'email/password login, so WiZ lights cannot be linked here yet.';
+  'WiZ has no email/password login to link directly (Google, Apple or ' +
+  'Facebook only) — link WiZ into SmartThings instead, then link ' +
+  'SmartThings here. See the WiZ page for the steps.';
+const NOTE =
+  'WiZ lights come in through SmartThings — WiZ has no email/password ' +
+  'login of its own (Google, Apple or Facebook only), so there is nothing ' +
+  'to type here. Instead: 1) In the WiZ app open Settings → Integrations ' +
+  '→ SmartThings; it shows a one-time code (valid about 5 minutes). ' +
+  '2) In the SmartThings app, add the WiZ integration and enter that code ' +
+  '— your WiZ lights appear in SmartThings. One WiZ home per SmartThings ' +
+  'account. 3) Come back here and link SmartThings (OAuth recommended: ' +
+  'SmartThings personal access tokens expire after 24 hours). Your WiZ ' +
+  'lights then show as SmartThings devices — assign them to a home and ' +
+  'they work in scenes and automations like everything else.';
 
 function notLinkable() {
   return new TuyaError(NOT_LINKABLE, 'not_supported', 501);
@@ -46,8 +68,9 @@ module.exports = {
   // No fields: there is no credential this form could collect (see header).
   fields: [],
   env: {},
-  note: NOT_LINKABLE,
-  labelOf: () => 'Not linkable yet',
+  note: NOTE,
+  staticLabel: 'Via SmartThings',
+  labelOf: () => 'Via SmartThings',
 
   async listDevices() {
     throw notLinkable();

@@ -140,6 +140,7 @@ function assignedIds(settings, homeId) {
 function publicMeta(svc) {
   return {
     id: svc.id, name: svc.name, prefix: svc.prefix, note: svc.note || '',
+    staticLabel: svc.staticLabel || null,
     fields: svc.fields.map((f) => ({
       key: f.key, label: f.label, type: f.type || 'text',
       required: !!f.required, hint: f.hint || f.help || ''

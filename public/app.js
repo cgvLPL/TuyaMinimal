@@ -4,6 +4,8 @@
 
   // Shown in Me > About > Version, newest first. Add an entry with every release.
   const CHANGELOG = [
+    {"v": "2.96.02", "items": ["WiZ lights now have a way in: link WiZ into SmartThings (WiZ app Settings > Integrations > SmartThings shows a one-time code), then link SmartThings here — the WiZ page under Other Services walks through it. One WiZ home per SmartThings account.", "SmartThings sign-in that lasts: link with your own SmartThings OAuth app (guided on the SmartThings page) and tokens refresh themselves, instead of a personal access token that expires after 24 hours. The token field stays as an alternative."]},
+    {"v": "2.96.01", "items": ["Fixed pages shifting sideways: the Philips Hue setup note contains a very long link with no spaces, which pushed the whole page wider than the screen. Long links and codes in notes now wrap, form fields always fit the screen, and no page can scroll sideways anymore."]},
     {"v": "2.96.00", "items": ["Other Services grows up: Govee, SwitchBot, LIFX, Shelly, SmartThings, Philips Hue, Meross, Yeelight / Xiaomi, Aqara, Sensibo, tado and Roborock can now link per household under Me > Other Services, alongside eWeLink and Tapo. Their devices show in the home you assign them to and work in scenes and automations. Two honest limits: Roborock vacuums are read-only (state and battery; start/dock stays in the Roborock app), and WiZ cannot link yet — WiZ accounts have no email/password login, only Google/Apple/Facebook."]},
     {"v": "2.95.01", "items": ["eWeLink and Tapo now live together under Me > Other Services, so the Me page stays tidy as more services join."]},
     {"v": "2.95.00", "items": ["Tapo support: link your TP-Link account in Me > Tapo — the sign-in is tested before saving, the password is stored encrypted, and unlinking deletes it. Tapo plugs and bulbs show in the home you assign them to, with brightness, colour and energy where the device supports it, and they work in scenes and automations. Cameras aren't supported yet."]},
@@ -7135,7 +7137,7 @@ function kClockPicker() {
       SVC_LIST.map(([id, name]) => {
         const st = (S.svcList || []).find((x) => x.id === id);
         return chevRow('tab', 'service/' + id, 'svc-open-' + id, name,
-          !S.svcList ? '' : st && st.linked ? (st.label || 'Linked') : 'Not linked');
+          !S.svcList ? '' : st && st.linked ? (st.label || 'Linked') : (st && st.label) || 'Not linked');
       }).join('') +
       '</div>';
     html += noteBelow('Link another service and its devices show in the home you assign them to, alongside your Tuya devices.');
@@ -7181,6 +7183,11 @@ function kClockPicker() {
     if (st.error) {
       html += noteBelow(name + ' couldn\'t be reached: ' + esc(st.error));
       html += '<div class="list"><button class="list-row" data-act="svc-retry" data-id="' + esc(id) + '" data-key="svc-retry"><span class="label">Try again</span>' + icon('chevron', 16) + '</button></div>';
+      return html;
+    }
+    if (id === 'wiz' && !st.linked) {
+      html += noteBelow(esc(st.note || ''));
+      html += '<div class="list">' + chevRow('tab', 'service/smartthings', 'svc-open-smartthings', 'Link SmartThings', 'Recommended') + '</div>';
       return html;
     }
     if (!st.linked) {
@@ -9545,7 +9552,7 @@ function kClockPicker() {
       switchbot: [{ key: 'token', label: 'SwitchBot token', type: 'password', required: true }, { key: 'secret', label: 'SwitchBot secret', type: 'password', required: true }],
       lifx: [{ key: 'token', label: 'LIFX token', type: 'password', required: true }],
       shelly: [{ key: 'authKey', label: 'Shelly cloud auth key', type: 'password', required: true }, { key: 'server', label: 'Shelly server', type: 'text', required: true }],
-      smartthings: [{ key: 'token', label: 'SmartThings token', type: 'password', required: true }],
+      smartthings: [{ key: 'clientId', label: 'OAuth app Client ID', type: 'text', required: false, hint: 'Recommended: from your own SmartThings OAuth app (see note). Leave the OAuth fields blank to use a token instead.' }, { key: 'clientSecret', label: 'OAuth app Client Secret', type: 'password', required: false }, { key: 'authCode', label: 'Authorization code (one-time)', type: 'password', required: false, hint: 'Codes expire in about a minute — paste straight away.' }, { key: 'redirectUri', label: 'Redirect URL', type: 'text', required: false, hint: 'Exactly the redirect URI registered on your OAuth app, e.g. https://oauth.pstmn.io/v1/callback' }, { key: 'refreshToken', label: 'Refresh token (instead of a code)', type: 'password', required: false }, { key: 'token', label: 'Personal access token (alternative)', type: 'password', required: false, hint: 'New tokens expire after 24 hours — OAuth above lasts.' }],
       hue: [{ key: 'clientId', label: 'Hue client ID', type: 'text', required: true }, { key: 'clientSecret', label: 'Hue client secret', type: 'password', required: true }, { key: 'authCode', label: 'Authorization code', type: 'text', required: false }, { key: 'redirectUri', label: 'Callback URL', type: 'text', required: false }, { key: 'refreshToken', label: 'Hue refresh token', type: 'password', required: false }],
       wiz: [],
       meross: [{ key: 'email', label: 'Meross email', type: 'email', required: true }, { key: 'password', label: 'Meross password', type: 'password', required: true }],
@@ -9554,6 +9561,10 @@ function kClockPicker() {
       sensibo: [{ key: 'apiKey', label: 'Sensibo API key', type: 'password', required: true }],
       tado: [{ key: 'deviceCode', label: 'Device code', type: 'text', required: false }, { key: 'refreshToken', label: 'tado refresh token', type: 'password', required: false }],
       roborock: [{ key: 'email', label: 'Roborock email', type: 'email', required: true }, { key: 'password', label: 'Roborock password', type: 'password', required: false }, { key: 'emailCode', label: 'Email code', type: 'text', required: false }]
+    };
+    const demoSvcNotes = {
+      smartthings: 'Lights (including WiZ lights linked into SmartThings), plugs, locks, shades, thermostats/ACs and sensors. Recommended sign-in is OAuth, because personal access tokens now expire after 24 hours: create your own free SmartThings OAuth app (developer.smartthings.com \u2192 project \u2192 Automation \u2192 OAuth2, redirect URI https://oauth.pstmn.io/v1/callback, scopes r:devices:* w:devices:* x:devices:*), fill in Client ID/Secret/Redirect URL here first, approve at https://api.smartthings.com/oauth/authorize?client_id=YOUR_CLIENT_ID&scope=r:devices:*+w:devices:*+x:devices:*&response_type=code&redirect_uri=YOUR_REDIRECT_URL , then paste the code= value and save immediately \u2014 codes expire in about a minute. Tokens then refresh themselves.',
+      wiz: 'WiZ lights come in through SmartThings \u2014 WiZ has no email/password login of its own (Google, Apple or Facebook only), so there is nothing to type here. Instead: 1) In the WiZ app open Settings \u2192 Integrations \u2192 SmartThings; it shows a one-time code (valid about 5 minutes). 2) In the SmartThings app, add the WiZ integration and enter that code \u2014 your WiZ lights appear in SmartThings. One WiZ home per SmartThings account. 3) Come back here and link SmartThings (OAuth recommended). Your WiZ lights then show as SmartThings devices.'
     };
     const demoTimers = {};
     const demoAct = [
@@ -9720,14 +9731,14 @@ function kClockPicker() {
       }
       if (path === 'service' || path.startsWith('service?')) {
         const svcId = (path.match(/[?&]s=([^&]+)/) || [])[1] || b.s || '';
-        if (!svcId) return { services: SVC_LIST.map(([id, name]) => ({ id, name, linked: !!demoSvcHomes[id], label: demoSvcHomes[id] ? 'demo@example.com' : null })) };
+        if (!svcId) return { services: SVC_LIST.map(([id, name]) => ({ id, name, linked: !!demoSvcHomes[id], label: demoSvcHomes[id] ? 'demo@example.com' : (id === 'wiz' ? 'Via SmartThings' : null) })) };
         if (opts && opts.method === 'POST' && b.action === 'devices') {
           return { devices: db.devices.filter((x) => x.svc === svcId).map((x) => ({ id: x.id, name: x.name, online: x.online, product: x.product, kind: x.kind, supported: true, homeId: Object.keys(demoSvcHomes[svcId] || {}).find((h) => (demoSvcHomes[svcId][h] || []).includes(x.id)) || null })) };
         }
         if (opts && opts.method === 'POST' && b.action === 'link') { demoSvcHomes[svcId] = demoSvcHomes[svcId] || {}; return { ok: true, linked: true, label: 'demo@example.com' }; }
         if (opts && opts.method === 'POST' && b.action === 'unlink') { delete demoSvcHomes[svcId]; return { ok: true }; }
         return { id: svcId, name: svcName(svcId), linked: !!demoSvcHomes[svcId], label: demoSvcHomes[svcId] ? 'demo@example.com' : null,
-          fields: demoSvcFields[svcId] || [], note: 'Demo: linking is simulated with sample devices.' };
+          fields: demoSvcFields[svcId] || [], note: demoSvcNotes[svcId] || 'Demo: linking is simulated with sample devices.' };
       }
       if (path === 'settings') {
         Object.entries((b.icons) || {}).forEach(([k, v]) => { if (v === null) delete demoIcons[k]; else demoIcons[k] = v; });

@@ -33,7 +33,7 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
     const out = [];
     for (const svc of services.SERVICES) {
       const label = await services.labelFor(svc);
-      out.push({ id: svc.id, name: svc.name, linked: !!label, label });
+      out.push({ id: svc.id, name: svc.name, linked: !!label, label: label || svc.staticLabel || null });
     }
     return { services: out, tenant: !ctx.isOwnerTenant() };
   }

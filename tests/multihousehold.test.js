@@ -429,6 +429,79 @@ async function call(route, method, body, key, query, headers) {
   r = await call('tapo', 'POST', { action: 'unlink' }, A);
   ok(r.status === 200 && !kv.get('tenant:' + idA).value.tapo, 'A Tapo unlink wipes stored login');
 
+  console.log('SmartThings OAuth (2.96.02): code exchange, refresh rotation, PAT');
+  {
+    const st = require('../api/_lib/svc-smartthings');
+    const realFetch = global.fetch;
+    const tokenCalls = [];
+    let tokenSeq = 0;
+    global.fetch = async (url, opts) => {
+      const u = new URL(url);
+      if (u.pathname === '/oauth/token') {
+        tokenSeq++;
+        tokenCalls.push({ auth: opts.headers.Authorization, body: String(opts.body) });
+        return { ok: true, status: 200, json: async () => ({
+          access_token: 'st-access-' + tokenSeq, refresh_token: 'st-refresh-' + tokenSeq,
+          expires_in: 86399, token_type: 'bearer', installed_app_id: 'inst-1' }) };
+      }
+      if (u.pathname === '/v1/devices') {
+        return { ok: true, status: 200, json: async () => ({ items: [{
+          deviceId: 'wizbulb1', label: 'WiZ bulb', manufacturerName: 'WiZ',
+          components: [{ id: 'main', capabilities: [{ id: 'switch' }, { id: 'switchLevel' }, { id: 'colorTemperature' }] }] }] }) };
+      }
+      if (u.pathname === '/v1/devices/wizbulb1/status') {
+        return { ok: true, status: 200, json: async () => ({ components: { main: {
+          switch: { switch: { value: 'on' } }, switchLevel: { level: { value: 80 } },
+          colorTemperature: { colorTemperature: { value: 4000 } } } } }) };
+      }
+      throw new Error('unexpected fetch ' + url);
+    };
+    try {
+      // Authorization-code exchange: Basic auth + form body, rotated pair saved.
+      let saved = null;
+      const devs = await st.listDevices(
+        { clientId: 'cid', clientSecret: 'csecret', authCode: 'code-1', redirectUri: 'https://oauth.pstmn.io/v1/callback' },
+        async (next) => { saved = next; });
+      ok(devs.length === 1 && devs[0].id === 'st-wizbulb1' && devs[0].status.switch_led === true,
+        'smartthings oauth: WiZ bulb via SmartThings lists as light');
+      ok(tokenCalls.length === 1 &&
+        tokenCalls[0].auth === 'Basic ' + Buffer.from('cid:csecret').toString('base64') &&
+        /grant_type=authorization_code/.test(tokenCalls[0].body) &&
+        /code=code-1/.test(tokenCalls[0].body) &&
+        /redirect_uri=https%3A%2F%2Foauth\.pstmn\.io%2Fv1%2Fcallback/.test(tokenCalls[0].body),
+        'smartthings oauth: code exchanged with Basic auth + redirect_uri');
+      ok(saved && saved.refreshToken === 'st-refresh-1' && saved.accessToken === 'st-access-1' &&
+        saved.authCode === '' && saved.accessExpiresAt > Date.now(),
+        'smartthings oauth: token pair persisted, code cleared');
+      // Unexpired saved access token: no new token call.
+      await st.listDevices(saved, async () => { throw new Error('must not save'); });
+      ok(tokenCalls.length === 1, 'smartthings oauth: valid access token reused');
+      // Expired access token: refresh grant, single-use rotation saved.
+      let saved2 = null;
+      // (different secret = cold instance: no in-memory token cache)
+      await st.listDevices(Object.assign({}, saved, { clientSecret: 'csecret-cold', accessExpiresAt: Date.now() - 1000 }),
+        async (next) => { saved2 = next; });
+      ok(tokenCalls.length === 2 && /grant_type=refresh_token/.test(tokenCalls[1].body) &&
+        /refresh_token=st-refresh-1/.test(tokenCalls[1].body),
+        'smartthings oauth: expired token refreshed with refresh grant');
+      ok(saved2 && saved2.refreshToken === 'st-refresh-2' && saved2.accessToken === 'st-access-2',
+        'smartthings oauth: rotated refresh token persisted');
+      // PAT alternative: no OAuth call at all.
+      const patDevs = await st.listDevices({ token: 'pat-123' }, async () => { throw new Error('must not save'); });
+      ok(patDevs.length === 1 && tokenCalls.length === 2, 'smartthings pat: token still works, no OAuth call');
+      ok(st.labelOf({ clientId: 'cid' }) === 'OAuth linked' && st.labelOf({ token: 'x' }) === 'Token linked',
+        'smartthings: labels distinguish OAuth vs PAT');
+      // Partial OAuth creds refused with guidance.
+      let refused = false;
+      try { await st.listDevices({ clientId: 'cid' }, async () => {}); } catch (e) { refused = e.status === 401; }
+      ok(refused, 'smartthings oauth: partial credentials refused');
+    } finally { global.fetch = realFetch; }
+    const wiz = require('../api/_lib/svc-wiz');
+    ok(/Integrations/.test(wiz.note) && /SmartThings/.test(wiz.note) && /One WiZ home per SmartThings/.test(wiz.note),
+      'wiz: page guides the SmartThings route with caveat');
+    ok(wiz.staticLabel === 'Via SmartThings', 'wiz: list label says Via SmartThings');
+  }
+
   console.log('generic Other Services (2.96.00): per-service link/isolation/command/unlink');
   // Client modules are stubbed at the module boundary (protocol shapes are
   // smoke-tested per client); this proves the shared framework per service:
@@ -488,7 +561,7 @@ async function call(route, method, body, key, query, headers) {
   }
   // WiZ has no consumer email/password login: link must refuse honestly.
   r = await call('service', 'POST', { s: 'wiz', action: 'link', creds: {} }, A);
-  ok(r.status === 501 && /Google, Apple or Facebook/.test(r.body.error || ''),
+  ok(r.status === 501 && /SmartThings/.test(r.body.error || ''),
     'wiz: link refuses with honest not-linkable explanation');
   ok(!(kv.get('tenant:' + idA).value.services || {}).wiz, 'wiz: nothing stored');
 

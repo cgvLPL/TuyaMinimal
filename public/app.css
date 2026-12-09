@@ -59,6 +59,28 @@ body {
   -webkit-tap-highlight-color: transparent;
 }
 button, input, select { font: inherit; color: inherit; }
+/* No page may scroll sideways (2.96.01). Root cause of the Hue-page shift:
+   the setup note holds a 136-char unbreakable authorize URL, and .note had
+   no overflow-wrap, so the text overflowed its box and iOS let the whole
+   page pan left. Fixes, in order: long words wrap anywhere in notes/labels,
+   form controls and flex/grid children can shrink below their content size,
+   and overflow-x: clip as the final guard. clip (unlike hidden) creates no
+   scroll container, so the scene editor's sticky bar, the fixed tab bar,
+   the locked Devices page and kiosk swipes are unaffected; browsers without
+   clip (iOS < 16) still get the wrap/shrink fixes. Intentional horizontal
+   scrollers (chips, readings, room tiles) scroll inside themselves. */
+html, body { overflow-x: clip; }
+.note, .error, .banner, .empty p, .setup-steps li, .field label, .cl-list li,
+.list-row .label, .list-row .value, .list-row .meta, .gate p {
+  overflow-wrap: anywhere;
+}
+.main, .list, .user-form, .field, .gate-box, .list-row > * { min-width: 0; }
+.field input, .field select, .field-inline input, textarea {
+  width: 100%; max-width: 100%; min-width: 0;
+}
+.list-row select, .user-actions select { min-width: 0; }
+.btn { max-width: 100%; }
+img, video { max-width: 100%; }
 button { cursor: pointer; }
 button:disabled { cursor: not-allowed; opacity: 0.45; }
 :focus-visible { outline: 3px solid var(--ink); outline-offset: 2px; }

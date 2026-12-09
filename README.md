@@ -247,14 +247,17 @@ household can set `TAPO_EMAIL`/`TAPO_PASSWORD` env instead.
 
 **Other Services (2.96.00):** Govee, SwitchBot, LIFX, Shelly, SmartThings,
 Philips Hue, Meross, Yeelight / Xiaomi, Aqara, Sensibo, tado and
-Roborock link the same way (WiZ is listed but cannot link — no consumer
-email/password login exists; Roborock is read-only state/battery) under Me → Other Services — per household,
+Roborock link the same way (WiZ has no direct login — link WiZ into
+SmartThings via WiZ app Settings → Integrations → SmartThings, then link
+SmartThings; Roborock is read-only state/battery) under Me → Other Services — per household,
 credentials tested live before saving and stored encrypted, devices
 assigned to a home merge in as tiles and work in scenes/automations.
-Official APIs where they exist (Govee/SwitchBot/LIFX/Shelly/SmartThings/
-Sensibo API keys/tokens); WiZ/Meross/Yeelight/Aqara/Roborock use unofficial
-cloud sign-in (email + password, can break if the vendor changes it);
-Hue/tado need user-supplied OAuth credentials (see each link page).
+Official APIs where they exist (Govee/SwitchBot/LIFX/Shelly/Sensibo API
+keys/tokens); Meross/Yeelight/Aqara/Roborock use unofficial cloud sign-in
+(email + password, can break if the vendor changes it); Hue/tado/SmartThings
+use user-supplied OAuth credentials with self-refreshing tokens (SmartThings
+personal access tokens expire after 24 hours, so OAuth is recommended there;
+see each link page).
 The owner household can link in the app (saved encrypted; needs the
 database + `TENANT_SECRET_KEY`) or set the env vars in `.env.example`.
 Household members sign in with the household email + their own People password.
