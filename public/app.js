@@ -7358,6 +7358,24 @@ function kClockPicker() {
       if (S.gate === 'login') render();
     } catch (e) { /* sign-up button just stays hidden */ }
   }
+  // The gate redraw patches the form in place, which strips the Turnstile
+  // iframe/token out of its (childless in the template) container. Re-render
+  // the widget whenever the sign-up form is on screen without one — after a
+  // failed submit especially, or every retry is rejected for a missing token.
+  let turnstileRetry = null;
+  function ensureTurnstile(n) {
+    if (S.gate !== 'login' || S.authMode !== 'signup' || S.accountBusy) return;
+    if (!S.accountCfg || !S.accountCfg.turnstileSiteKey) return;
+    const box = document.querySelector('.cf-turnstile');
+    if (!box || box.children.length) return;
+    if (window.turnstile) {
+      try { window.turnstile.render(box, { sitekey: S.accountCfg.turnstileSiteKey }); } catch (e) { /* already rendered */ }
+      return;
+    }
+    if ((n == null ? 10 : n) > 0 && !turnstileRetry) {
+      turnstileRetry = setTimeout(() => { turnstileRetry = null; ensureTurnstile((n == null ? 10 : n) - 1); }, 400);
+    }
+  }
   async function loadAccountStatus() {
     try {
       const r = await api('account');
@@ -7611,6 +7629,7 @@ function kClockPicker() {
       shell = null;
       app.className = '';
       if (fresh) { app._gate = S.gate; setHtml(app, gateView()); } else patchHtml(app, gateView());
+      ensureTurnstile();
       const pw = $('#pw');
       if (pw && (!focusKey || focusKey === 'pw')) pw.focus();
       else if (focusKey) {
@@ -8333,17 +8352,6 @@ function kClockPicker() {
       case 'retry': S.gate = null; refresh(); break;
       case 'auth-mode':
         S.authMode = el.dataset.mode || 'login'; S.gateError = ''; render();
-        // Turnstile only auto-renders widgets present at script load; render
-        // explicitly when the sign-up form appears after that.
-        if (S.authMode === 'signup' && S.accountCfg && S.accountCfg.turnstileSiteKey) {
-          const tryRender = (n) => {
-            const box = document.querySelector('.cf-turnstile');
-            if (box && window.turnstile && !box.children.length) {
-              try { window.turnstile.render(box, { sitekey: S.accountCfg.turnstileSiteKey }); } catch (e) { /* already rendered */ }
-            } else if (n > 0) setTimeout(() => tryRender(n - 1), 400);
-          };
-          tryRender(10);
-        }
         break;
       case 'resend-verify':
         api('account', { method: 'POST', body: { op: 'resend-verify' } })
@@ -8526,6 +8534,11 @@ function kClockPicker() {
     if (form.dataset.act === 'signup' || form.dataset.act === 'reset-request' || form.dataset.act === 'reset-token') {
       e.preventDefault();
       const f = form.elements;
+      if (form.dataset.act === 'signup' && S.accountCfg && S.accountCfg.turnstileSiteKey &&
+          !(f['cf-turnstile-response'] && f['cf-turnstile-response'].value)) {
+        S.gateError = 'Tap “Verify you are human” and wait for the green check, then create your household.';
+        render(); return;
+      }
       S.accountBusy = true; S.gateError = form.dataset.act === 'signup' ? 'Creating your household…' : 'Working…'; render();
       try {
         if (form.dataset.act === 'signup') {
