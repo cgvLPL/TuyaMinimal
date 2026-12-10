@@ -759,6 +759,39 @@ async function call(route, method, body, key, query, headers) {
   r = await call('service', 'POST', { s: 'govee', action: 'unlink' }, O);
   ok(r.status === 200 && !kv.has('svc:govee'), 'owner govee: unlink wipes saved credentials');
 
+
+  console.log('party mode engine + scene setup (2.96.06)');
+  {
+    const fs = require('fs');
+    const appJs = fs.readFileSync(require('path').join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    const m = appJs.match(/\/\/ PARTY-ENGINE-START[\s\S]*?\/\/ PARTY-ENGINE-END/);
+    ok(!!m, 'party engine helpers present in app.js');
+    const eng = new Function(m[0] + '\n; return { partyClampBpm, partyBeatMs, partyNextAt, partyExpired, PARTY_MAX_MS, PARTY_MAX_FAILURES };')();
+    ok(eng.partyClampBpm(10) === 30 && eng.partyClampBpm(999) === 180 && eng.partyClampBpm(120) === 120
+      && eng.partyClampBpm('x') === 120, 'party BPM clamps to 30-180, default 120');
+    ok(eng.partyBeatMs(120) === 500 && eng.partyBeatMs(60) === 1000, 'party beat interval from BPM');
+    ok(eng.partyNextAt(1000, 120, 1100) === 1500, 'party beats stay on a steady grid');
+    ok(eng.partyNextAt(1000, 120, 5000) === 5500, 'party re-anchors after a long stall instead of bursting');
+    ok(!eng.partyExpired(0, eng.PARTY_MAX_MS - 1) && eng.partyExpired(0, eng.PARTY_MAX_MS), 'party auto-stops at 30 minutes');
+    ok(eng.PARTY_MAX_FAILURES === 3, 'party stops after 3 failed commands');
+    ok(appJs.includes("case 'party-scene'") && appJs.includes("case 'party-toggle'"), 'party scene tile + device toggle wired');
+  }
+  r = await call('settings', 'POST', { party: { homeId: 'home-uidA123', ids: ['devA', 'devA', 'bad id!'], bpm: 999, colour: true } }, sess4);
+  ok(r.status === 200 && r.body.party['home-uidA123'].bpm === 180
+    && JSON.stringify(r.body.party['home-uidA123'].ids) === '["devA"]'
+    && r.body.party['home-uidA123'].colour === true, 'party setup saved per home, BPM clamped, ids cleaned');
+  // B's earlier grants were revoked above: re-invite (member + admin) for these checks.
+  r = await call('users', 'POST', { op: 'invite', email: 'b@example.com', homeId: 'home-uidA123', role: 'member' }, sess4);
+  await call('account', 'POST', { op: 'invite-accept', id: r.body.invites.find((i) => i.homeId === 'home-uidA123' && i.status === 'pending').id }, B);
+  r = await call('users', 'POST', { op: 'invite', email: 'b@example.com', homeId: 'home2-uidA123', role: 'admin' }, sess4);
+  await call('account', 'POST', { op: 'invite-accept', id: r.body.invites.find((i) => i.homeId === 'home2-uidA123' && i.status === 'pending').id }, B);
+  r = await call('settings', 'POST', { party: { homeId: 'home-uidA123', ids: [], bpm: 120 } }, B, null, guestHdr(idA));
+  ok(r.status === 403, 'member guest cannot change party setup');
+  r = await call('settings', 'POST', { party: { homeId: 'home2-uidA123', ids: ['dev-home2-uidA123'], bpm: 90 } }, B, null, guestHdr(idA));
+  ok(r.status === 200 && r.body.party['home2-uidA123'].bpm === 90, 'admin guest can change party setup in granted home');
+  r = await call('settings', 'GET', null, B, null, guestHdr(idA));
+  ok(r.body.party && r.body.party['home-uidA123'] && r.body.party['home2-uidA123'], 'guest sees party setup for granted homes only');
+
   console.log('delete account wipes the household');
   r = await call('account', 'POST', { op: 'delete', password: 'wrong-password' }, B);
   ok(r.status === 400, 'delete needs the account password');

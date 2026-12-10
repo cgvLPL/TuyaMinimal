@@ -7,6 +7,7 @@
 // POST /api/settings { split: { homeId, ids: [deviceId, ...] } } → multi-switch devices split into one tile per switch in one home
 // POST /api/settings { hiddenChannels: { homeId, ids: ['deviceId:switch_1', ...] } } → single switches hidden from Home in one home
 // POST /api/settings { floors: { homeId, list: [{ id, name }], room: { roomName: floorId } } } → the home's floors
+// POST /api/settings { party: { homeId, ids: [lightId, ...], bpm, colour } } → Party scene setup for one home
 // POST /api/settings { ewelinkHomes: { homeId, ids: ['ew-<deviceid>', ...] } } → eWeLink devices assigned to one home
 const { handler, requireId } = require('../_lib/http');
 const { TuyaError } = require('../_lib/tuya');
@@ -29,13 +30,14 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
   settings.floors = settings.floors || {};
   settings.ewelinkHomes = settings.ewelinkHomes || {};
   settings.tapoHomes = settings.tapoHomes || {};
+  settings.party = settings.party || {};
   for (const k of services.HOMES_KEYS) settings[k] = settings[k] || {};
   if (req.method === 'GET') {
     if (req.user && req.user.guest) {
       // Guests only ever see the shared home's slice of the host's settings.
       const keep = new Set((req.user.homes || []).map(String));
       const trimmed = { icons: settings.icons, channelIcons: settings.channelIcons };
-      for (const k of ['order','hidden','shown','split','hiddenChannels','floors','ewelinkHomes','tapoHomes', ...services.HOMES_KEYS]) {
+      for (const k of ['order','hidden','shown','split','hiddenChannels','floors','ewelinkHomes','tapoHomes','party', ...services.HOMES_KEYS]) {
         trimmed[k] = {};
         for (const [homeId, v] of Object.entries(settings[k] || {})) if (keep.has(String(homeId))) trimmed[k][homeId] = v;
       }
@@ -46,6 +48,21 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
   if (req.user && req.user.guest && (body.ewelinkHomes || body.tapoHomes || body.icons || body.channelIcons ||
       services.HOMES_KEYS.some((k) => body[k]))) {
     throw new TuyaError('Guests can\'t change household-wide settings in a shared home.', 'forbidden', 403);
+  }
+  if (body.party && typeof body.party === 'object') {
+    // Party scene setup is scene editing: admins only (an admin guest may
+    // edit their granted home, like scene-edit; members just tap the tile).
+    if (!req.user || req.user.role !== 'admin') {
+      throw new TuyaError('Only admins can change the Party scene setup.', 'forbidden', 403);
+    }
+    const homeId = String(body.party.homeId || '');
+    if (!DEV.test(homeId)) throw new TuyaError('Unknown home.', 'bad_request', 400);
+    access.requireHome(req.user, homeId);
+    const ids = Array.isArray(body.party.ids) ? body.party.ids.filter((x) => typeof x === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(x)) : null;
+    if (!ids || ids.length > 100) throw new TuyaError('Bad Party light list.', 'bad_request', 400);
+    const bpm = Math.min(180, Math.max(30, Math.round(Number(body.party.bpm) || 120)));
+    await access.requireDevicesInHome(req.user, homeId, ids);
+    settings.party[homeId] = { ids: Array.from(new Set(ids)), bpm, colour: !!body.party.colour };
   }
   if (body.order && typeof body.order === 'object') {
     const homeId = String(body.order.homeId || '');

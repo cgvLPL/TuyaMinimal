@@ -4,6 +4,7 @@
 
   // Shown in Me > About > Version, newest first. Add an entry with every release.
   const CHANGELOG = [
+    {"v": "2.96.06", "items": ["Party mode for lights: open a light and turn on Party mode to flash it to a beat (30–180 BPM, optional colour cycling on colour lights), or use the new Party tile in Scenes to flash several lights together — pick the lights and tempo with the pencil. It runs while the app is open in the foreground, stops by itself after 30 minutes, and puts each light back how it was when it stops."]},
     {"v": "2.96.05", "items": ["SmartThings guidance corrected: since 4 Nov 2026 SmartThings API access needs a paid plan (Developer US$4.99/month in limited countries only; Business usage-based), so creating a free OAuth app is no longer possible and the SmartThings, WiZ and CozyLife pages now say so plainly. A personal access token still tests the link for 24 hours; OAuth fields remain for households with a plan or an existing app."]},
     {"v": "2.96.04", "items": ["Other Services links now stick for good: signing out and back in, changing your password, or opening the app on another device never asks you to link eWeLink, Tapo or any Other Service again. The owner household's Tapo and eWeLink form links are saved encrypted like everyone else's (before, they could expire with the vendor session), a service that fails to load now says Unavailable instead of looking unlinked, and signing out clears the previous account's service status from the screen.", "CozyLife joins Other Services via SmartThings: CozyLife has no cloud sign-in this app can use (devices only talk on your home Wi-Fi), so its page guides the official route — link CozyLife inside the SmartThings app, then link SmartThings here and your CozyLife devices arrive with tiles, scenes and automations."]},
     {"v": "2.96.03", "items": ["Faster first load: the app files are now versioned and cached long-term (updates still arrive by themselves), the offline shell no longer downloads device artwork you may never open, device details load quietly in the background instead of all at once, and eWeLink / Tapo / Other Services devices are fetched alongside Tuya instead of after it, so the home screen settles sooner."]},
@@ -1168,6 +1169,8 @@
     room: 'All',
     specs: {},           // deviceId -> { codes, writable } | 'loading'
     sceneState: {},      // sceneId -> 'running' | 'done'
+    partyCfg: (() => { try { return JSON.parse(store.get('partyCfg') || '{}') || {}; } catch (e) { return {}; } })(),  // homeId -> { ids, bpm, colour } Party scene setup
+    partyEdit: false,    // Party scene light picker open on the Scenes page
     dragging: false,
     renaming: null,
     iconPicking: null,
@@ -1485,6 +1488,10 @@
           }
         }
         store.set('svcHomes', JSON.stringify(S.svcHomes));
+      }
+      if (data.settings && data.settings.party && data.homeId && data.settings.party[data.homeId]) {
+        S.partyCfg = Object.assign({}, S.partyCfg, { [data.homeId]: data.settings.party[data.homeId] });
+        store.set('partyCfg', JSON.stringify(S.partyCfg));
       }
       if (data.homeId) { S.homeId = data.homeId; store.set('homeId', data.homeId); }
       loadWeather();
@@ -2616,14 +2623,16 @@
     try {
       await api('command', { method: 'POST', body: { deviceId: d.id, commands, homeId: S.data && S.data.homeId, name: d.name } });
       S.touched[d.id] = Date.now();
-      statusSoon();
+      if (!opts.noStatus) statusSoon();
+      return true;
     } catch (e) {
       delete S.expect[d.id];   // the command failed: the revert below is the truth, don't hold the sent values
       d.status = opts.revertTo || before;
-      toast(d.name + ': ' + e.message);
+      if (!opts.quiet) toast(d.name + ': ' + e.message);
+      return false;
     } finally {
       markPending(d.id, -1);
-      render();
+      if (!opts.noRender) render();
     }
   }
   function markPending(id, delta) {
@@ -2644,6 +2653,209 @@
       delete pendingSend[key];
       send(d, [{ code, value: d.status[code] }], null, { noRender: true, revertTo });
     }, 600);
+  }
+
+
+  // ---------- Party mode (2.96.06) ----------
+  // A light flashing to a beat, driven from this phone: the server is
+  // serverless and can't hold a rhythm, so the client sends one on/off
+  // command per beat (toggle each beat — on/off halfway through the beat
+  // would double the commands and cloud latency would smear it anyway).
+  // It only runs while the app is open in the foreground: hiding the app,
+  // signing out, locking, or switching home stops it and restores each
+  // light to how it was. A beat is skipped while the previous command is
+  // still in flight, repeated failures stop it, and it auto-stops after
+  // 30 minutes. The device-page toggle and the Scenes "Party" tile share
+  // this engine, so starting one lights up the other.
+  // PARTY-ENGINE-START (pure helpers, extracted by tests)
+  const PARTY_MIN_BPM = 30, PARTY_MAX_BPM = 180, PARTY_DEFAULT_BPM = 120, PARTY_MAX_MS = 30 * 60 * 1000, PARTY_MAX_FAILURES = 3;
+  const partyClampBpm = (v) => Math.min(PARTY_MAX_BPM, Math.max(PARTY_MIN_BPM, Math.round(Number(v) || PARTY_DEFAULT_BPM)));
+  const partyBeatMs = (bpm) => 60000 / partyClampBpm(bpm);
+  // Next beat time on a steady grid; if we're more than a beat late (slow
+  // command, throttled timer), re-anchor instead of bursting catch-up beats.
+  const partyNextAt = (nextAt, bpm, now) => {
+    const step = partyBeatMs(bpm);
+    const t = nextAt + step;
+    return t <= now - step ? now + step : t;
+  };
+  const partyExpired = (startedAt, now) => now - startedAt >= PARTY_MAX_MS;
+  // PARTY-ENGINE-END
+  const party = {};   // deviceId -> { bpm, colour, timer, nextAt, inFlight, failures, startedAt, prevOn, prevMode, prevColour, hue, homeId }
+  let partyHiddenNote = false;
+  const partyEligible = (d) => !!d && !d.ir && kindOf(d) === 'light' && !!powerCode(d);
+  const partyBpmOf = (id) => {
+    if (party[id]) return party[id].bpm;
+    try { return partyClampBpm((JSON.parse(store.get('partyBpm') || '{}') || {})[id]); } catch (e) { return PARTY_DEFAULT_BPM; }
+  };
+  function partySaveBpm(id, bpm) {
+    let m = {};
+    try { m = JSON.parse(store.get('partyBpm') || '{}') || {}; } catch (e) { /* fresh map */ }
+    m[id] = partyClampBpm(bpm);
+    store.set('partyBpm', JSON.stringify(m));
+  }
+  const partyColourPref = (id) => store.get('partyColour:' + id) === '1';
+  function partyCfgOf(homeId) {
+    const c = (S.partyCfg && S.partyCfg[homeId]) || {};
+    return { ids: Array.isArray(c.ids) ? c.ids.filter((x) => typeof x === 'string') : [], bpm: partyClampBpm(c.bpm), colour: !!c.colour };
+  }
+  function savePartyCfg(homeId, cfg) {
+    S.partyCfg = Object.assign({}, S.partyCfg, { [homeId]: cfg });
+    store.set('partyCfg', JSON.stringify(S.partyCfg));
+    if (S.mode === 'demo' || (S.sync && S.mode === 'live')) {
+      clearTimeout(savePartyCfg.t);
+      savePartyCfg.t = setTimeout(() => {
+        api('settings', { method: 'POST', body: { party: { homeId, ids: cfg.ids, bpm: cfg.bpm, colour: cfg.colour } } })
+          .catch(() => toast('Party setup is saved on this device but couldn\'t sync.'));
+      }, 600);
+    }
+  }
+  function partyStart(d, opts) {
+    opts = opts || {};
+    if (!partyEligible(d) || !d.online) return false;
+    if (party[d.id]) { // already partying: adopt the new tempo/colour
+      party[d.id].bpm = partyClampBpm(opts.bpm || party[d.id].bpm);
+      if (opts.colour != null) party[d.id].colour = !!opts.colour && !!colourCode(d);
+      render();
+      return true;
+    }
+    const pc = powerCode(d), cc = colourCode(d);
+    party[d.id] = {
+      bpm: partyClampBpm(opts.bpm || partyBpmOf(d.id)),
+      colour: !!opts.colour && !!cc,
+      timer: null, nextAt: Date.now(), inFlight: false, failures: 0,
+      startedAt: Date.now(), homeId: S.data && S.data.homeId,
+      prevOn: !!d.status[pc], prevMode: d.status.work_mode, prevColour: cc ? parseColour(d.status[cc]) : null,
+      hue: cc ? currentColour(d).h : 0
+    };
+    partyBeat(d.id);
+    render();
+    return true;
+  }
+  async function partyBeat(id) {
+    const p = party[id];
+    if (!p) return;
+    const d = findDevice(id);
+    if (!d || !d.online) { partyStop(id, { restore: false }); return; }
+    if (partyExpired(p.startedAt, Date.now())) {
+      toast('Party mode stopped after 30 minutes.');
+      partyStop(id);
+      return;
+    }
+    p.nextAt = partyNextAt(p.nextAt, p.bpm, Date.now());
+    p.timer = setTimeout(() => partyBeat(id), Math.max(0, p.nextAt - Date.now()));
+    if (p.inFlight) return;   // previous command still travelling: skip this beat, never queue
+    const pc = powerCode(d), target = !d.status[pc], cmds = [{ code: pc, value: target }];
+    if (target && p.colour) {
+      const cc = colourCode(d);
+      if (cc) {
+        p.hue = (p.hue + 40) % 360;
+        const m = colourMax(cc);
+        if (d.status.work_mode !== 'colour') cmds.push({ code: 'work_mode', value: 'colour' });
+        cmds.push({ code: cc, value: { h: p.hue, s: m.s, v: m.v } });
+      }
+    }
+    p.inFlight = true;
+    const ok = await send(d, cmds, Object.fromEntries(cmds.map((c) => [c.code, c.value])),
+      { quiet: true, noStatus: true, noRender: true });
+    p.inFlight = false;
+    if (!party[id]) return;   // stopped while the command was in flight; stop already restored
+    if (ok) p.failures = 0;
+    else if (++p.failures >= PARTY_MAX_FAILURES) {
+      toast(d.name + ': party mode stopped — commands keep failing.');
+      partyStop(id);
+      return;
+    }
+    render();
+  }
+  // Stop and put the light back how it was before the party (on/off, and
+  // colour/mode if colour cycling changed them).
+  function partyStop(id, opts) {
+    opts = opts || {};
+    const p = party[id];
+    if (!p) return;
+    clearTimeout(p.timer);
+    delete party[id];
+    const d = findDevice(id);
+    if (d && d.online && opts.restore !== false) {
+      const pc = powerCode(d), cmds = [{ code: pc, value: p.prevOn }];
+      if (p.colour && p.prevOn && p.prevColour) {
+        const cc = colourCode(d);
+        if (cc) {
+          if (p.prevMode && d.status.work_mode !== p.prevMode) cmds.push({ code: 'work_mode', value: p.prevMode });
+          cmds.push({ code: cc, value: p.prevColour });
+        }
+      }
+      send(d, cmds, Object.fromEntries(cmds.map((c) => [c.code, c.value])), { quiet: true });
+    }
+    render();
+  }
+  function partyStopAll(opts) { Object.keys(party).slice().forEach((id) => partyStop(id, opts)); }
+  const partySceneActive = (homeId) => partyCfgOf(homeId).ids.some((id) => party[id]);
+  function partyToggleScene() {
+    if (!S.data) return;
+    const homeId = S.data.homeId, cfg = partyCfgOf(homeId);
+    if (partySceneActive(homeId)) { cfg.ids.forEach((id) => partyStop(id)); return; }
+    const lights = cfg.ids.map(findDevice).filter((d) => partyEligible(d) && d.online);
+    if (!lights.length) {
+      if (canEdit()) { S.partyEdit = true; render(); }
+      toast(cfg.ids.length ? 'Those lights are offline right now.' : 'Pick the lights for party mode first.');
+      return;
+    }
+    lights.forEach((d) => partyStart(d, { bpm: cfg.bpm, colour: cfg.colour }));
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden' && Object.keys(party).length) {
+      partyStopAll();
+      partyHiddenNote = true;
+    } else if (document.visibilityState === 'visible' && partyHiddenNote) {
+      partyHiddenNote = false;
+      toast('Party mode stopped while the app was in the background.');
+    }
+  });
+  function partySection(d, sfx) {
+    const p = party[d.id], bpm = p ? p.bpm : partyBpmOf(d.id);
+    const colour = p ? p.colour : partyColourPref(d.id);
+    const rows = [
+      '<div class="list-row"><span class="label" id="party-label-' + esc(d.id) + sfx + '">Party mode</span>' +
+        '<button class="switch" role="switch" aria-checked="' + !!p + '" aria-labelledby="party-label-' + esc(d.id) + sfx + '" data-act="party-toggle" data-id="' + esc(d.id) + '" data-key="party-' + esc(d.id) + sfx + '"' + (d.online ? '' : ' disabled') + '><span class="knob"></span></button></div>',
+      '<div class="list-row party-bpm-row"><span class="label"><label for="party-bpm-' + esc(d.id) + sfx + '">Tempo</label></span>' +
+        '<input id="party-bpm-' + esc(d.id) + sfx + '" class="party-bpm" type="range" min="' + PARTY_MIN_BPM + '" max="' + PARTY_MAX_BPM + '" step="1" value="' + bpm + '" data-act="party-bpm" data-id="' + esc(d.id) + '" data-key="party-bpm-' + esc(d.id) + sfx + '">' +
+        '<span class="value" data-live="party-bpm-' + esc(d.id) + '">' + bpm + ' BPM</span></div>'
+    ];
+    if (colourCode(d)) {
+      rows.push('<div class="list-row"><span class="label" id="party-colour-label-' + esc(d.id) + sfx + '">Colour cycle</span>' +
+        '<button class="switch" role="switch" aria-checked="' + colour + '" aria-labelledby="party-colour-label-' + esc(d.id) + sfx + '" data-act="party-colour" data-id="' + esc(d.id) + '" data-key="party-colour-' + esc(d.id) + sfx + '"><span class="knob"></span></button></div>');
+    }
+    return '<h3 class="section-title">Party</h3><div class="list">' + rows.join('') + '</div>' +
+      '<p class="note party-note">' + (p ? 'Flashing at ' + bpm + ' BPM. ' : '') +
+      'Runs while the app is open in the foreground, stops after 30 minutes, and puts the light back how it was. Fast tempos may smear a little — commands travel through the cloud.</p>';
+  }
+  function partySceneTile() {
+    const homeId = S.data.homeId, cfg = partyCfgOf(homeId), active = partySceneActive(homeId);
+    const meta = active ? 'Playing · ' + cfg.bpm + ' BPM · tap to stop'
+      : cfg.ids.length ? cfg.ids.length + (cfg.ids.length === 1 ? ' light' : ' lights') + ' · ' + cfg.bpm + ' BPM' + (cfg.colour ? ' · colour cycle' : '')
+      : 'Pick lights to get started';
+    return '<div class="scene-wrap"><button class="scene party' + (active ? ' running' : '') + '" data-act="party-scene" data-key="scene-party" aria-pressed="' + active + '">' +
+      '<span class="icon-dot">' + icon('scenes', 16) + '</span>' +
+      '<span><span class="name">Party</span><span class="meta scene-sum">' + esc(meta) + '</span></span></button>' +
+      (canEdit() ? '<button class="scene-edit edit-btn" data-act="party-edit" data-key="scene-edit-party" aria-label="Edit Party lights and tempo">' + icon('pencil', 16) + '</button>' : '') + '</div>';
+  }
+  function partyEditor() {
+    const homeId = S.data.homeId, cfg = partyCfgOf(homeId);
+    const lights = S.data.devices.filter(partyEligible);
+    const rows = lights.length ? lights.map((d) =>
+      '<button class="list-row" data-act="party-pick" data-id="' + esc(d.id) + '" data-key="party-pick-' + esc(d.id) + '" aria-pressed="' + cfg.ids.includes(d.id) + '">' +
+      '<span class="channel"><span class="icon-dot sm">' + deviceIcon(d) + '</span><span class="label">' + esc(d.name) + '</span></span>' +
+      '<span class="value">' + (cfg.ids.includes(d.id) ? icon('check', 18) : '') + (d.online ? '' : 'Offline') + '</span></button>').join('')
+      : '<div class="list-row"><span class="meta">No lights in this home yet.</span></div>';
+    return '<div class="party-editor"><h3 class="section-title">Party lights</h3><div class="list">' + rows +
+      '<div class="list-row party-bpm-row"><span class="label"><label for="party-scene-bpm">Tempo</label></span>' +
+      '<input id="party-scene-bpm" class="party-bpm" type="range" min="' + PARTY_MIN_BPM + '" max="' + PARTY_MAX_BPM + '" step="1" value="' + cfg.bpm + '" data-act="party-scene-bpm" data-key="party-scene-bpm">' +
+      '<span class="value" data-live="party-scene-bpm">' + cfg.bpm + ' BPM</span></div>' +
+      '<div class="list-row"><span class="label" id="party-scene-colour-label">Colour cycle</span>' +
+      '<button class="switch" role="switch" aria-checked="' + cfg.colour + '" aria-labelledby="party-scene-colour-label" data-act="party-scene-colour" data-key="party-scene-colour"><span class="knob"></span></button></div>' +
+      '</div><p class="note party-note">Colour cycle only affects colour lights. Party runs while the app is open in the foreground and stops after 30 minutes.</p>' +
+      '<button class="pill-btn" data-act="party-done" data-key="party-done">Done</button></div>';
   }
 
   function findDevice(id) {
@@ -2736,6 +2948,7 @@
     }).join('') + '</div>';
   }
   function switchHome(id, tenantId) {
+    partyStopAll();
     const tenant = tenantId && tenantId !== ownTenantId() ? tenantId : '';
     if (!id || (S.data && id === S.data.homeId && tenant === (isSharedSelected() ? S.homeTenant : ''))) return;
     S.homeId = id; store.set('homeId', id);
@@ -3593,7 +3806,7 @@
         (busy ? ' aria-busy="true"' : '') + ' data-act="toggle" data-id="' + esc(d.id) + '"' + (ch ? ' data-code="' + esc(ch) + '"' : '') + ' data-key="sw-' + esc(d.id) + (ch ? '-' + esc(ch) : '') + '"' + (d.online ? '' : ' disabled') + (r ? ' inert' : '') + colour + '>' + glyphHtml + '</button>'
       : '<span class="card-icon icon-dot" aria-hidden="true">' + glyphHtml + '</span>';
     const name = ch ? channelName(d, ch) : d.name;
-    const status = d.online ? (ch ? (on ? 'On' : 'Off') : statusText(d)) : 'Offline';
+    const status = (d.online ? (ch ? (on ? 'On' : 'Off') : statusText(d)) : 'Offline') + (!ch && party[d.id] ? ' · Party' : '');
     return '<div class="' + cls + '" data-card-id="' + esc(d.id + (ch ? ':' + ch : '')) + '">' + iconEl +
       (d.online ? '' : '<span class="off-badge" aria-hidden="true"><svg viewBox="0 0 24 24" width="18" height="18"><path d="M12 2.5 23 21.5H1z" fill="currentColor" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M12 9v5.5M12 18v.01" stroke="#000" stroke-width="2.6" stroke-linecap="round"/></svg></span>') +
       '<button class="card-open"' + (r ? ' inert' : '') + ' data-act="open" data-id="' + esc(d.id) + '"' + (ch ? ' data-code="' + esc(ch) + '"' : '') + ' data-key="open-' + esc(d.id) + (ch ? '-' + esc(ch) : '') + '" aria-label="' + esc(name) + ', ' + esc(status) + ', show controls">' +
@@ -4933,6 +5146,7 @@
       (hideHero ? '' : '<div class="hero">' + (photoOf(d) && !ch && hero.indexOf('<div class="td') === -1 ? '<div class="hero-photo ' + (on && d.online ? 'lit' : 'dim') + '" style="--glow-color:' + photoGlow(d) + '">' + photoImg(photoOf(d)) + '</div>' : '') + hero + '</div>') +
       (nameRows.length ? '<h3 class="section-title">Switch names</h3><div class="list names-list">' + nameRows.join('') + '</div>' : '') +
       '<div class="list">' + rows.join('') + '</div>' +
+      (partyEligible(d) && !ch ? partySection(d, sfx) : '') +
       (d.online && !d.ew && !d.tp ? timerSection(d) : '') +
       (d.online ? energySection(d) : '') +
       (d.online ? lockSection(d) : '') +
@@ -5143,17 +5357,19 @@
     if (!data) return loadingView();
     let html = '<div class="head"><div><p class="sub">Tap a scene to run it</p><h1 class="title">Scenes</h1></div>' +
       (canEdit() ? '<button class="pill-btn" data-act="scene-new" data-key="scene-new">' + icon('plus', 18) + 'New scene</button>' : '') + '</div>';
+    html += '<div class="grid">' + partySceneTile();
     if (!data.scenes.length) {
-      html += '<div class="empty"><strong>No tap-to-run scenes yet</strong><p>Tap New scene to make one. Scenes you create in the Tuya app show up here too.</p></div>';
+      html += '</div>' + (S.partyEdit && canEdit() ? partyEditor() : '') +
+        '<div class="empty"><strong>No tap-to-run scenes yet</strong><p>Tap New scene to make one. Scenes you create in the Tuya app show up here too.</p></div>';
     } else {
-      html += '<div class="grid">' + data.scenes.map((s) => {
+      html += data.scenes.map((s) => {
         const state = S.sceneState[s.id];
         const meta = state === 'running' ? 'Running…' : state === 'done' ? 'Done' : stepsPhrase(s.steps);
         return '<div class="scene-wrap"><button class="scene ' + (state || '') + '" data-act="scene" data-id="' + esc(s.id) + '" data-key="scene-' + esc(s.id) + '"' + (state === 'running' ? ' disabled' : '') + '>' +
           '<span class="icon-dot">' + icon(state === 'done' ? 'check' : 'play', 16) + '</span>' +
           '<span><span class="name">' + esc(s.name) + '</span><span class="meta scene-sum">' + esc(meta) + '</span></span></button>' +
           (!canEdit() ? '' : '<button class="scene-edit edit-btn" data-act="scene-open" data-id="' + esc(s.id) + '" data-key="scene-edit-' + esc(s.id) + '" aria-label="Edit ' + esc(s.name) + '">' + icon('pencil', 16) + '</button>') + '</div>';
-      }).join('') + '</div>';
+      }).join('') + '</div>' + (S.partyEdit && canEdit() ? partyEditor() : '');
     }
     if (withAutomations) html += '<div class="auto-head"><h2 class="auto-h">Automation</h2>' + (canEdit() ? '<button class="round-add" data-act="auto-new" data-key="auto-new" aria-label="New automation">' + icon('plus', 22) + '</button>' : '') + '</div>' +
       '<p class="auto-lede">Have your accessories react to changes at home.</p>' + automationsList();
@@ -8465,6 +8681,41 @@ function kClockPicker() {
         delete S.icons[id]; saveIcons(); render(); syncIcon(id, null);
         break;
       case 'scene': runScene(id); break;
+      case 'party-scene': partyToggleScene(); break;
+      case 'party-edit': S.partyEdit = !S.partyEdit; render(); break;
+      case 'party-done': S.partyEdit = false; render(); break;
+      case 'party-pick': {
+        if (!S.data || !canEdit()) break;
+        const cfg = partyCfgOf(S.data.homeId);
+        const i = cfg.ids.indexOf(id);
+        if (i >= 0) { cfg.ids.splice(i, 1); partyStop(id); } else cfg.ids.push(id);
+        savePartyCfg(S.data.homeId, cfg);
+        render();
+        break;
+      }
+      case 'party-scene-colour': {
+        if (!S.data || !canEdit()) break;
+        const cfg = partyCfgOf(S.data.homeId);
+        cfg.colour = !cfg.colour;
+        savePartyCfg(S.data.homeId, cfg);
+        cfg.ids.forEach((x) => { if (party[x]) party[x].colour = cfg.colour && !!colourCode(findDevice(x) || { status: {} }); });
+        render();
+        break;
+      }
+      case 'party-toggle': {
+        if (!d) break;
+        if (party[d.id]) partyStop(d.id);
+        else partyStart(d, { colour: partyColourPref(d.id) });
+        break;
+      }
+      case 'party-colour': {
+        if (!d) break;
+        const next = !(party[d.id] ? party[d.id].colour : partyColourPref(d.id));
+        store.set('partyColour:' + d.id, next ? '1' : '0');
+        if (party[d.id]) party[d.id].colour = next && !!colourCode(d);
+        render();
+        break;
+      }
       case 'scene-new': S.editor = null; go('scene/new'); break;
       case 'scene-open': S.editor = null; go('scene/' + encodeURIComponent(id)); break;
       case 'se-cancel': leaveEditor('scenes'); break;
@@ -8740,6 +8991,22 @@ function kClockPicker() {
   const LIVE_PREFIX = { bright: 'bright-', coverpos: 'cover-', fanspeed: 'fan-' };
   document.addEventListener('input', (e) => {
     const el = e.target;
+    if (el.dataset && el.dataset.act === 'party-bpm') {
+      const bpm = partyClampBpm(el.value);
+      document.querySelectorAll('[data-live="party-bpm-' + CSS.escape(el.dataset.id) + '"]').forEach((n) => { n.textContent = bpm + ' BPM'; });
+      partySaveBpm(el.dataset.id, bpm);
+      if (party[el.dataset.id]) party[el.dataset.id].bpm = bpm;
+      return;
+    }
+    if (el.dataset && el.dataset.act === 'party-scene-bpm' && S.data) {
+      const bpm = partyClampBpm(el.value);
+      document.querySelectorAll('[data-live="party-scene-bpm"]').forEach((n) => { n.textContent = bpm + ' BPM'; });
+      const cfg = partyCfgOf(S.data.homeId);
+      cfg.bpm = bpm;
+      savePartyCfg(S.data.homeId, cfg);
+      cfg.ids.forEach((x) => { if (party[x]) party[x].bpm = bpm; });
+      return;
+    }
     if (el.dataset && el.dataset.act === 'se-name' && S.editor) {
       S.editor.name = el.value;
       const st = document.querySelector('.se-status');
@@ -9059,6 +9326,7 @@ function kClockPicker() {
     S.ewelinkUnlinkArmed = false; S.tapoUnlinkArmed = false; S.svcUnlinkArmed = null;
   }
   async function signOut() {
+    partyStopAll();
     if (S.mode === 'live') { try { await api('logout', { method: 'POST' }); } catch (e) { /* signing out locally anyway */ } }
     wipeVault(); store.del('appKey'); store.del('snap');
     S.key = ''; S.me = null; S.ownMe = null; S.users = null; S.data = null; S.specs = {}; S.account = null;
@@ -9072,6 +9340,7 @@ function kClockPicker() {
   }
 
   function lockApp() {
+    partyStopAll();
     S.data = null; S.specs = {}; S.renaming = null; S.iconPicking = null; S.iconPickingCh = null; S.roomPicking = null;
     S.pinEntry = ''; S.pinError = '';
     if (readVault()) {
@@ -9640,6 +9909,7 @@ function kClockPicker() {
       wiz: 'WiZ lights come in through SmartThings \u2014 WiZ has no email/password login of its own (Google, Apple or Facebook only), so there is nothing to type here. Instead: 1) In the WiZ app open Settings \u2192 Integrations \u2192 SmartThings; it shows a one-time code (valid about 5 minutes). 2) In the SmartThings app, add the WiZ integration and enter that code \u2014 your WiZ lights appear in SmartThings. One WiZ home per SmartThings account. 3) Come back here and link SmartThings (OAuth recommended). Your WiZ lights then show as SmartThings devices.'
     };
     const demoTimers = {};
+    const demoParty = { h1: { ids: ['dev1', 'dev14'], bpm: 120, colour: true } };
     const demoAct = [
       { at: Date.now() - 5 * 60000, who: 'Sam', text: 'turned off Kettle plug', home: true },
       { at: Date.now() - 52 * 60000, who: 'Owner', text: 'ran the scene "Movie night"', home: true },
@@ -9666,7 +9936,7 @@ function kClockPicker() {
         out.scenes.forEach((x) => { x.actions = (x.steps || []).length; });
         out.me = { id: 'owner', name: 'Owner', role: 'admin', owner: true };
         out.sync = true;
-        out.settings = { icons: Object.assign({}, demoIcons), ewelinkHomes: { [homeId]: (demoEwelinkHomes[homeId] || []).slice() }, tapoHomes: { [homeId]: (demoTapoHomes[homeId] || []).slice() } };
+        out.settings = { party: { [homeId]: clone(demoParty[homeId] || { ids: [], bpm: 120, colour: false }) }, icons: Object.assign({}, demoIcons), ewelinkHomes: { [homeId]: (demoEwelinkHomes[homeId] || []).slice() }, tapoHomes: { [homeId]: (demoTapoHomes[homeId] || []).slice() } };
         for (const [svcId, homes] of Object.entries(demoSvcHomes)) out.settings[svcId + 'Homes'] = { [homeId]: (homes[homeId] || []).slice() };
         out.at = Date.now();
         return out;
@@ -9814,6 +10084,7 @@ function kClockPicker() {
           fields: demoSvcFields[svcId] || [], note: demoSvcNotes[svcId] || 'Demo: linking is simulated with sample devices.' };
       }
       if (path === 'settings') {
+        if (b.party && typeof b.party === 'object') demoParty[b.party.homeId] = { ids: (b.party.ids || []).slice(), bpm: b.party.bpm, colour: !!b.party.colour };
         Object.entries((b.icons) || {}).forEach(([k, v]) => { if (v === null) delete demoIcons[k]; else demoIcons[k] = v; });
         if (b.ewelinkHomes && typeof b.ewelinkHomes === 'object') {
           const h = b.ewelinkHomes, ids = Array.isArray(h.ids) ? h.ids.slice() : [];

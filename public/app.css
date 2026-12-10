@@ -3654,3 +3654,16 @@ html[data-bg] { background-color: #000000; }
 
 /* 2.93.21: bigger AC temperature on the thermostat tile (was clamp(40px, 11vw, 56px), 44px on an iPhone) */
 .ac-big-num { font-size: clamp(52px, 15vw, 72px); }
+
+/* ---------- Party mode (2.96.06) ---------- */
+.scene.party .icon-dot { background: linear-gradient(135deg, #bf5af2, #ff375f); color: #fff; }
+.scene.party.running { background: linear-gradient(135deg, #5e2b97, #a4133c); color: #fff; }
+.scene.party.running .meta { color: rgba(255, 255, 255, .75); }
+.scene.party.running .icon-dot { background: rgba(255, 255, 255, .22); }
+.party-bpm-row { gap: 12px; }
+.party-bpm-row .label { flex: none; }
+.party-bpm { flex: 1; min-width: 0; height: 32px; accent-color: var(--ink); }
+.party-bpm-row .value { flex: none; min-width: 64px; text-align: right; }
+.party-note { margin: 10px 4px 0; }
+.party-editor { margin-top: 8px; }
+.party-editor .pill-btn { margin-top: 14px; }

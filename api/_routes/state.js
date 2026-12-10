@@ -447,7 +447,7 @@ module.exports = handler(['GET'], async (req) => {
   // host household's other homes, scenes or eWeLink assignments.
   if (settings && req.user && req.user.guest) {
     const keep = {};
-    for (const k of ['order', 'hidden', 'shown', 'split', 'hiddenChannels', 'floors', 'ewelinkHomes', 'tapoHomes', 'appScenes', 'appAutos', ...services.HOMES_KEYS]) {
+    for (const k of ['order', 'hidden', 'shown', 'split', 'hiddenChannels', 'floors', 'ewelinkHomes', 'tapoHomes', 'party', 'appScenes', 'appAutos', ...services.HOMES_KEYS]) {
       keep[k] = {};
       for (const h of req.user.homes || []) {
         if (settings[k] && settings[k][h] !== undefined) keep[k][h] = settings[k][h];
