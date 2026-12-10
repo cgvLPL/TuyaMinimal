@@ -500,6 +500,11 @@ async function call(route, method, body, key, query, headers) {
     ok(/Integrations/.test(wiz.note) && /SmartThings/.test(wiz.note) && /One WiZ home per SmartThings/.test(wiz.note),
       'wiz: page guides the SmartThings route with caveat');
     ok(wiz.staticLabel === 'Via SmartThings', 'wiz: list label says Via SmartThings');
+    const cozy = require('../api/_lib/svc-cozylife');
+    ok(/SmartThings/.test(cozy.note) && /Add device/.test(cozy.note) && /no hub needed/.test(cozy.note),
+      'cozylife: page guides the SmartThings route');
+    ok(cozy.staticLabel === 'Via SmartThings' && cozy.fields.length === 0,
+      'cozylife: list label says Via SmartThings, no credential form');
   }
 
   console.log('generic Other Services (2.96.00): per-service link/isolation/command/unlink');
@@ -564,6 +569,14 @@ async function call(route, method, body, key, query, headers) {
   ok(r.status === 501 && /SmartThings/.test(r.body.error || ''),
     'wiz: link refuses with honest not-linkable explanation');
   ok(!(kv.get('tenant:' + idA).value.services || {}).wiz, 'wiz: nothing stored');
+  // CozyLife has no cloud API/login: link must refuse honestly.
+  r = await call('service', 'POST', { s: 'cozylife', action: 'link', creds: {} }, A);
+  ok(r.status === 501 && /SmartThings/.test(r.body.error || ''),
+    'cozylife: link refuses with honest not-linkable explanation');
+  ok(!(kv.get('tenant:' + idA).value.services || {}).cozylife, 'cozylife: nothing stored');
+  r = await call('service', 'GET', null, A, { s: 'cozylife' });
+  ok(r.status === 200 && !r.body.linked && r.body.staticLabel === 'Via SmartThings',
+    'cozylife: status shows Via SmartThings, unlinked');
 
   console.log('owner admin: household list, disable, sign-up pause');
   r = await call('account', 'POST', { op: 'admin-households' }, A);
@@ -622,6 +635,123 @@ async function call(route, method, body, key, query, headers) {
   r = await call('account', 'GET', null, C);
   ok(r.status === 401, 'old session stays revoked after re-enable');
 
+  console.log('Other Services survive logout / login / password change (2.96.04)');
+  // Link eWeLink + Tapo + a generic service as household A again.
+  r = await call('ewelink', 'POST', { action: 'link', email: 'ew-a@example.com', password: 'ew-pass-A', countryCode: '+62' }, A);
+  ok(r.status === 200 && r.body.linked, 'relink: A links eWeLink');
+  r = await call('tapo', 'POST', { action: 'link', email: 'tp-a@example.com', password: 'tp-pass-A' }, A);
+  ok(r.status === 200 && r.body.linked, 'relink: A links Tapo');
+  r = await call('service', 'POST', { s: 'govee', action: 'link', creds: { apiKey: 'good-secret-govee' } }, A);
+  ok(r.status === 200 && r.body.linked, 'relink: A links Govee');
+  const linkedEverywhere = async (key, label) => {
+    const ew = await call('ewelink', 'GET', null, key);
+    const tp = await call('tapo', 'GET', null, key);
+    const gv = await call('service', 'GET', null, key, { s: 'govee' });
+    const list = await call('service', 'GET', null, key);
+    ok(ew.body.linked && ew.body.email === 'ew-a@example.com'
+      && tp.body.linked && tp.body.email === 'tp-a@example.com'
+      && gv.body.linked
+      && list.body.services.find((s) => s.id === 'govee').linked, label);
+  };
+  await linkedEverywhere(A, 'relink: all three show linked in the linking session');
+  // Logout ends only that session; links are household state, not session state.
+  const sess1 = (await call('login', 'POST', { email: 'a@example.com', password: 'alice-password-1' })).body.token;
+  await linkedEverywhere(sess1, 'relink: second concurrent session sees the same links');
+  r = await call('logout', 'POST', null, sess1);
+  ok(r.status === 200, 'relink: logout succeeds');
+  r = await call('account', 'GET', null, sess1);
+  ok(r.status === 401, 'relink: logged-out session is dead');
+  const sess2 = (await call('login', 'POST', { email: 'a@example.com', password: 'alice-password-1' })).body.token;
+  ok(sess2 && sess2 !== sess1, 'relink: fresh login mints a new session');
+  await linkedEverywhere(sess2, 'relink: still linked after logout + login, no relink');
+  r = await call('tapo', 'POST', { action: 'devices' }, sess2);
+  ok(r.body.devices.length === 2, 'relink: Tapo devices list after relogin');
+  r = await call('ewelink', 'POST', { action: 'devices' }, sess2);
+  ok(r.body.devices.length === 1, 'relink: eWeLink devices list after relogin');
+  // Password change signs out other sessions but must not touch links.
+  const sess3 = (await call('login', 'POST', { email: 'a@example.com', password: 'alice-password-1' })).body.token;
+  r = await call('account', 'POST', { op: 'password', current: 'alice-password-1', password: 'alice-password-2' }, sess2);
+  ok(r.status === 200, 'relink: password change succeeds');
+  await linkedEverywhere(sess2, 'relink: still linked in the password-changing session');
+  await call('logout', 'POST', null, sess2);
+  r = await call('login', 'POST', { email: 'a@example.com', password: 'alice-password-1' });
+  ok(r.status === 401, 'relink: old password no longer signs in');
+  const sess4 = (await call('login', 'POST', { email: 'a@example.com', password: 'alice-password-2' })).body.token;
+  await linkedEverywhere(sess4, 'relink: still linked after password change + relogin');
+  ok(sess3 !== sess4, 'relink: sessions are distinct tokens');
+  // Setup re-save (Tuya config) must not drop service links either.
+  r = await call('account', 'POST',
+    { op: 'setup', clientId: 'clientA123456', secret: 'secretAplaintext0123456789abcdef', uid: 'uidA123', region: 'sg' }, sess4);
+  ok(r.status === 200, 'relink: Tuya setup re-save succeeds');
+  await linkedEverywhere(sess4, 'relink: still linked after Tuya setup re-save');
+
+  console.log('owner household links persist without env (2.96.04)');
+  // Tapo: form link saves the login encrypted; losing the TP-Link session
+  // (refresh-token expiry) re-signs-in by itself instead of needing a relink.
+  r = await call('tapo', 'POST', { action: 'link', email: 'tp-owner@example.com', password: 'tp-pass-O' }, O);
+  ok(r.status === 200 && r.body.linked, 'owner tapo: form link succeeds');
+  ok(kv.has('tapo:creds') && !JSON.stringify(kv.get('tapo:creds').value).includes('tp-pass-O'),
+    'owner tapo: login saved encrypted');
+  r = await call('tapo', 'GET', null, O);
+  ok(r.body.linked && r.body.email === 'tp-owner@example.com', 'owner tapo: shows linked with email');
+  kv.delete('tapo:session');
+  await ctx.run({ tenantId: 'owner' }, async () => cache.forget('tapo:devices'));
+  r = await call('tapo', 'POST', { action: 'devices' }, O);
+  ok(r.status === 200 && r.body.devices.length === 2, 'owner tapo: expired session re-signs-in, no relink');
+  r = await call('tapo', 'POST', { action: 'unlink' }, O);
+  ok(r.status === 200 && !kv.has('tapo:creds'), 'owner tapo: unlink wipes saved login');
+  r = await call('tapo', 'GET', null, O);
+  ok(!r.body.linked, 'owner tapo: unlinked after unlink');
+  // eWeLink: same for the owner form link.
+  r = await call('ewelink', 'POST', { action: 'link', email: 'ew-owner@example.com', password: 'ew-pass-O', countryCode: '+62' }, O);
+  ok(r.status === 200 && r.body.linked, 'owner ewelink: form link succeeds');
+  ok(kv.has('ewelink:creds') && !JSON.stringify(kv.get('ewelink:creds').value).includes('ew-pass-O'),
+    'owner ewelink: login saved encrypted');
+  r = await call('ewelink', 'GET', null, O);
+  ok(r.body.linked && r.body.email === 'ew-owner@example.com', 'owner ewelink: shows linked with email');
+  kv.delete('ewelink:token');
+  await ctx.run({ tenantId: 'owner' }, async () => cache.forget('ewelink:things'));
+  r = await call('ewelink', 'POST', { action: 'devices' }, O);
+  ok(r.status === 200 && r.body.devices.length === 1, 'owner ewelink: expired token re-signs-in, no relink');
+  r = await call('ewelink', 'POST', { action: 'unlink' }, O);
+  ok(r.status === 200 && !kv.has('ewelink:creds'), 'owner ewelink: unlink wipes saved login');
+  r = await call('ewelink', 'GET', null, O);
+  ok(!r.body.linked, 'owner ewelink: unlinked after unlink');
+  // Generic service: a form link wins over env and survives env removal
+  // (OAuth rotation persists the same way, so env copies going stale is fine).
+  process.env.GOVEE_API_KEY = 'env-secret-govee';
+  r = await call('service', 'POST', { s: 'govee', action: 'link', creds: { apiKey: 'form-secret-govee' } }, O);
+  ok(r.status === 200 && r.body.linked, 'owner govee: form link succeeds with env set');
+  ok(kv.has('svc:govee') && !JSON.stringify(kv.get('svc:govee').value).includes('form-secret-govee'),
+    'owner govee: form credentials saved encrypted despite env');
+  delete process.env.GOVEE_API_KEY;
+  r = await call('service', 'GET', null, O, { s: 'govee' });
+  ok(r.body.linked, 'owner govee: still linked after env removed, no relink');
+  // Rotation race: stored creds change mid-call (another instance rotated a
+  // single-use refresh token); the call retries once with the fresh copy.
+  {
+    const services = require('../api/_lib/services');
+    const govee = require('../api/_lib/svc-govee');
+    const realList = govee.listDevices;
+    let attempts = 0;
+    govee.listDevices = async (creds) => {
+      attempts++;
+      if (attempts === 1) {
+        await store.setJSON('svc:govee', { label: 'API key linked', box: secrets.encrypt(JSON.stringify({ apiKey: 'rotated-secret-govee' })) });
+        const { TuyaError } = require('../api/_lib/tuya');
+        throw new TuyaError('refresh token already used', 'unauthorized', 401);
+      }
+      return [{ id: 'gv-dev1', name: 'Govee device', online: true, supported: true, kind: 'light', status: {} }];
+    };
+    try {
+      const devs = await ctx.run({ tenantId: 'owner', tenant: null },
+        () => services.listDevices(services.byId('govee'), { fresh: true }));
+      ok(attempts === 2 && devs.length === 1, 'rotation race: retry with fresh stored credentials succeeds');
+    } finally { govee.listDevices = realList; }
+  }
+  r = await call('service', 'POST', { s: 'govee', action: 'unlink' }, O);
+  ok(r.status === 200 && !kv.has('svc:govee'), 'owner govee: unlink wipes saved credentials');
+
   console.log('delete account wipes the household');
   r = await call('account', 'POST', { op: 'delete', password: 'wrong-password' }, B);
   ok(r.status === 400, 'delete needs the account password');
@@ -634,7 +764,7 @@ async function call(route, method, body, key, query, headers) {
   ok(r.status === 401, 'B session no longer works');
   r = await call('login', 'POST', { email: 'b@example.com', password: 'bob-password-123' });
   ok(r.status === 401, 'B cannot sign in after deletion');
-  const stillA = await call('settings', 'GET', null, A);
+  const stillA = await call('settings', 'GET', null, sess4);
   ok(stillA.body.icons.devA === 'lamp', 'A untouched by B deletion');
   const stillO = await call('settings', 'GET', null, O);
   ok(stillO.body.icons.devO === 'fan', 'owner untouched by B deletion');

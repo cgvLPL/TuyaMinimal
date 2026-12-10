@@ -4,6 +4,7 @@
 
   // Shown in Me > About > Version, newest first. Add an entry with every release.
   const CHANGELOG = [
+    {"v": "2.96.04", "items": ["Other Services links now stick for good: signing out and back in, changing your password, or opening the app on another device never asks you to link eWeLink, Tapo or any Other Service again. The owner household's Tapo and eWeLink form links are saved encrypted like everyone else's (before, they could expire with the vendor session), a service that fails to load now says Unavailable instead of looking unlinked, and signing out clears the previous account's service status from the screen.", "CozyLife joins Other Services via SmartThings: CozyLife has no cloud sign-in this app can use (devices only talk on your home Wi-Fi), so its page guides the official route — link CozyLife inside the SmartThings app, then link SmartThings here and your CozyLife devices arrive with tiles, scenes and automations."]},
     {"v": "2.96.03", "items": ["Faster first load: the app files are now versioned and cached long-term (updates still arrive by themselves), the offline shell no longer downloads device artwork you may never open, device details load quietly in the background instead of all at once, and eWeLink / Tapo / Other Services devices are fetched alongside Tuya instead of after it, so the home screen settles sooner."]},
     {"v": "2.96.02", "items": ["WiZ lights now have a way in: link WiZ into SmartThings (WiZ app Settings > Integrations > SmartThings shows a one-time code), then link SmartThings here — the WiZ page under Other Services walks through it. One WiZ home per SmartThings account.", "SmartThings sign-in that lasts: link with your own SmartThings OAuth app (guided on the SmartThings page) and tokens refresh themselves, instead of a personal access token that expires after 24 hours. The token field stays as an alternative."]},
     {"v": "2.96.01", "items": ["Fixed pages shifting sideways: the Philips Hue setup note contains a very long link with no spaces, which pushed the whole page wider than the screen. Long links and codes in notes now wrap, form fields always fit the screen, and no page can scroll sideways anymore."]},
@@ -1306,7 +1307,7 @@
   }
   const ME_PAGES = ['people', 'appearance', 'settings', 'about', 'attention', 'floors', 'services', 'ewelink', 'tapo', 'service', 'account', 'admin'];
   // Generic Other Services (2.96.00): id, display name, device-id prefix.
-  const SVC_LIST = [['govee','Govee','gv-'],['switchbot','SwitchBot','sb-'],['lifx','LIFX','lx-'],['shelly','Shelly','sh-'],['smartthings','SmartThings','st-'],['hue','Philips Hue','hu-'],['wiz','WiZ','wz-'],['meross','Meross','mr-'],['yeelight','Yeelight / Xiaomi','yl-'],['aqara','Aqara','aq-'],['sensibo','Sensibo','se-'],['tado','tado','td-'],['roborock','Roborock','rb-']];
+  const SVC_LIST = [['govee','Govee','gv-'],['switchbot','SwitchBot','sb-'],['lifx','LIFX','lx-'],['shelly','Shelly','sh-'],['smartthings','SmartThings','st-'],['hue','Philips Hue','hu-'],['wiz','WiZ','wz-'],['cozylife','CozyLife','cl-'],['meross','Meross','mr-'],['yeelight','Yeelight / Xiaomi','yl-'],['aqara','Aqara','aq-'],['sensibo','Sensibo','se-'],['tado','tado','td-'],['roborock','Roborock','rb-']];
   const svcName = (id) => (SVC_LIST.find((x) => x[0] === id) || [id, id])[1];
   function inEditor() { const v = route().view; return v === 'scene-edit' || v === 'auto-edit'; }
   function go(hash) {
@@ -6973,8 +6974,12 @@ function kClockPicker() {
     S.ewelink = 'loading'; render();
     try {
       const st = await api('ewelink');
-      const devs = st.linked ? await api('ewelink', { method: 'POST', body: { action: 'devices' } }) : { devices: [] };
-      S.ewelink = { linked: !!st.linked, appConfigured: !!st.appConfigured, mode: st.mode || null, email: st.email || null, tenant: !!st.tenant, devices: devs.devices || [] };
+      let devs = { devices: [] }, devicesError = null;
+      if (st.linked) {
+        try { devs = await api('ewelink', { method: 'POST', body: { action: 'devices' } }); }
+        catch (e) { devicesError = e.message; }
+      }
+      S.ewelink = { linked: !!st.linked, appConfigured: !!st.appConfigured, mode: st.mode || null, email: st.email || null, tenant: !!st.tenant, devices: devs.devices || [], devicesError };
     } catch (e) {
       S.ewelink = { linked: false, appConfigured: false, devices: [], error: e.message };
       toast('Couldn\'t load eWeLink: ' + e.message);
@@ -7026,7 +7031,7 @@ function kClockPicker() {
       html += noteBelow('Linking needs eWeLink set up on the server first - either the app ID from the developer certification, or the account email and password.');
       return html;
     }
-    if (!ew.linked && ew.tenant) {
+    if (!ew.linked && (ew.tenant || ew.mode !== 'official')) {
       html += '<form class="user-form" data-act="ewelink-link-form">' +
         '<div class="field"><label for="ew-email">eWeLink email</label><input id="ew-email" name="email" type="email" autocomplete="email" data-key="ew-email"></div>' +
         '<div class="field"><label for="ew-pw">eWeLink password</label><input id="ew-pw" name="password" type="password" autocomplete="current-password" data-key="ew-pw"></div>' +
@@ -7044,6 +7049,11 @@ function kClockPicker() {
     html += '<div class="list"><div class="list-row"><span class="label">Account linked</span><span class="value">' + esc(ew.email || 'eWeLink') + '</span></div>' +
       '<button class="list-row" data-act="ewelink-unlink" data-key="ewelink-unlink"><span class="label">' + (S.ewelinkUnlinkArmed ? 'Tap again to unlink' : 'Unlink account') + '</span>' + icon('chevron', 16) + '</button></div>';
     const homes = (data && data.homes) || [];
+    if (ew.devicesError) {
+      html += noteBelow('Account is still linked, but its devices couldn\'t be loaded: ' + esc(ew.devicesError));
+      html += '<div class="list"><button class="list-row" data-act="ewelink-retry" data-key="ewelink-retry"><span class="label">Try again</span>' + icon('chevron', 16) + '</button></div>';
+      return html;
+    }
     if (!ew.devices.length) {
       html += noteBelow('No eWeLink devices found in this account yet. Pair one in the eWeLink app and it shows here.');
       return html;
@@ -7066,8 +7076,12 @@ function kClockPicker() {
     S.tapo = 'loading'; render();
     try {
       const st = await api('tapo');
-      const devs = st.linked ? await api('tapo', { method: 'POST', body: { action: 'devices' } }) : { devices: [] };
-      S.tapo = { linked: !!st.linked, appConfigured: !!st.appConfigured, email: st.email || null, tenant: !!st.tenant, devices: devs.devices || [] };
+      let devs = { devices: [] }, devicesError = null;
+      if (st.linked) {
+        try { devs = await api('tapo', { method: 'POST', body: { action: 'devices' } }); }
+        catch (e) { devicesError = e.message; }
+      }
+      S.tapo = { linked: !!st.linked, appConfigured: !!st.appConfigured, email: st.email || null, tenant: !!st.tenant, devices: devs.devices || [], devicesError };
     } catch (e) {
       S.tapo = { linked: false, appConfigured: false, devices: [], error: e.message };
       toast('Couldn\'t load Tapo: ' + e.message);
@@ -7112,6 +7126,11 @@ function kClockPicker() {
     html += '<div class="list"><div class="list-row"><span class="label">Account linked</span><span class="value">' + esc(tp.email || 'Tapo') + '</span></div>' +
       '<button class="list-row" data-act="tapo-unlink" data-key="tapo-unlink"><span class="label">' + (S.tapoUnlinkArmed ? 'Tap again to unlink' : 'Unlink account') + '</span>' + icon('chevron', 16) + '</button></div>';
     const homes = (data && data.homes) || [];
+    if (tp.devicesError) {
+      html += noteBelow('Account is still linked, but its devices couldn\'t be loaded: ' + esc(tp.devicesError));
+      html += '<div class="list"><button class="list-row" data-act="tapo-retry" data-key="tapo-retry"><span class="label">Try again</span>' + icon('chevron', 16) + '</button></div>';
+      return html;
+    }
     if (!tp.devices.length) {
       html += noteBelow('No Tapo devices found in this account yet. Pair one in the Tapo app and it shows here.');
       return html;
@@ -7135,22 +7154,27 @@ function kClockPicker() {
 
   // ---------- Other Services ----------
   // eWeLink + Tapo grouped under one Me row; each keeps its own page.
-  const svcState = (st) => st && st !== 'loading' ? (st.linked ? (st.email || 'Linked') : 'Not linked') : '';
+  const svcState = (st) => st && st !== 'loading'
+    ? (st.error ? 'Unavailable' : st.linked ? (st.email || 'Linked') : 'Not linked') : '';
   function servicesSubtitle() {
     const linked = [];
     if (S.ewelink && S.ewelink !== 'loading' && S.ewelink.linked) linked.push('eWeLink');
     if (S.tapo && S.tapo !== 'loading' && S.tapo.linked) linked.push('Tapo');
     for (const x of (S.svcList || [])) if (x.linked) linked.push(x.name);
     if (linked.length) return linked.length > 3 ? linked.slice(0, 3).join(' \u00b7 ') + ' +' + (linked.length - 3) : linked.join(' \u00b7 ');
+    const failed = (S.ewelink && S.ewelink.error) || (S.tapo && S.tapo.error) || S.svcListErrorAt;
+    if (failed) return 'Unavailable';
     const known = S.ewelink && S.ewelink !== 'loading' && S.tapo && S.tapo !== 'loading' && S.svcList;
     return known ? 'None linked' : '';
   }
   function loadServices() {
     if (!S.ewelink) loadEwelink();
     if (!S.tapo) loadTapo();
-    if (!S.svcList && !S.svcListLoading) {
+    if (!S.svcList && !S.svcListLoading
+        && !(S.svcListErrorAt && Date.now() - S.svcListErrorAt < 15000)) {
       S.svcListLoading = true;
-      api('service').then((r) => { S.svcList = r.services || []; }).catch(() => { S.svcList = []; })
+      api('service').then((r) => { S.svcList = r.services || []; S.svcListErrorAt = 0; })
+        .catch(() => { S.svcListErrorAt = Date.now(); })
         .finally(() => { S.svcListLoading = false; render(); });
     }
   }
@@ -7163,7 +7187,8 @@ function kClockPicker() {
       SVC_LIST.map(([id, name]) => {
         const st = (S.svcList || []).find((x) => x.id === id);
         return chevRow('tab', 'service/' + id, 'svc-open-' + id, name,
-          !S.svcList ? '' : st && st.linked ? (st.label || 'Linked') : (st && st.label) || 'Not linked');
+          !S.svcList ? (S.svcListErrorAt ? 'Unavailable' : '')
+            : st && st.linked ? (st.label || 'Linked') : (st && st.label) || 'Not linked');
       }).join('') +
       '</div>';
     html += noteBelow('Link another service and its devices show in the home you assign them to, alongside your Tuya devices.');
@@ -7176,8 +7201,12 @@ function kClockPicker() {
     S.svc[id] = 'loading'; render();
     try {
       const st = await api('service?s=' + encodeURIComponent(id));
-      const devs = st.linked ? await api('service', { method: 'POST', body: { s: id, action: 'devices' } }) : { devices: [] };
-      S.svc[id] = { linked: !!st.linked, label: st.label || null, fields: st.fields || [], note: st.note || '', devices: devs.devices || [] };
+      let devs = { devices: [] }, devicesError = null;
+      if (st.linked) {
+        try { devs = await api('service', { method: 'POST', body: { s: id, action: 'devices' } }); }
+        catch (e) { devicesError = e.message; }
+      }
+      S.svc[id] = { linked: !!st.linked, label: st.label || null, fields: st.fields || [], note: st.note || '', devices: devs.devices || [], devicesError };
     } catch (e) {
       S.svc[id] = { linked: false, fields: [], devices: [], error: e.message };
       toast('Couldn\'t load ' + svcName(id) + ': ' + e.message);
@@ -7211,7 +7240,7 @@ function kClockPicker() {
       html += '<div class="list"><button class="list-row" data-act="svc-retry" data-id="' + esc(id) + '" data-key="svc-retry"><span class="label">Try again</span>' + icon('chevron', 16) + '</button></div>';
       return html;
     }
-    if (id === 'wiz' && !st.linked) {
+    if ((id === 'wiz' || id === 'cozylife') && !st.linked) {
       html += noteBelow(esc(st.note || ''));
       html += '<div class="list">' + chevRow('tab', 'service/smartthings', 'svc-open-smartthings', 'Link SmartThings', 'Recommended') + '</div>';
       return html;
@@ -7235,6 +7264,11 @@ function kClockPicker() {
       '<button class="list-row" data-act="svc-unlink" data-id="' + esc(id) + '" data-key="svc-unlink"><span class="label">' +
       (S.svcUnlinkArmed === id ? 'Tap again to unlink' : 'Unlink account') + '</span>' + icon('chevron', 16) + '</button></div>';
     const homes = (S.data && S.data.homes) || [];
+    if (st.devicesError) {
+      html += noteBelow('Account is still linked, but its devices couldn\'t be loaded: ' + esc(st.devicesError));
+      html += '<div class="list"><button class="list-row" data-act="svc-retry" data-id="' + esc(id) + '" data-key="svc-retry"><span class="label">Try again</span>' + icon('chevron', 16) + '</button></div>';
+      return html;
+    }
     if (!st.devices.length) {
       html += noteBelow('No ' + esc(name) + ' devices found in this account yet.');
       return html;
@@ -8916,6 +8950,7 @@ function kClockPicker() {
           const j = await res.json().catch(() => ({}));
           if (!res.ok || !j.token) throw new Error(j.error || 'Sign-up failed.');
           S.key = j.token; store.set('appKey', j.token);
+          clearServiceState();
           S.me = j.user || null; S.sync = true;
           S.mode = 'live'; store.set('mode', 'live');
           S.accountBusy = false; S.gateError = '';
@@ -8964,6 +8999,7 @@ function kClockPicker() {
       S.gateError = navigator.onLine ? 'Could not reach your server.' : 'You are offline.'; render(); return;
     }
     S.key = token; store.set('appKey', token);
+    clearServiceState();
     S.mode = 'live'; store.set('mode', 'live');
     S.gateError = ''; S.data = null;
     if (applyAccount(account)) return;
@@ -9016,11 +9052,17 @@ function kClockPicker() {
     render();
   }
 
+  function clearServiceState() {
+    S.ewelink = null; S.tapo = null; S.svc = {}; S.svcList = null;
+    S.svcListLoading = false; S.svcListErrorAt = 0;
+    S.ewelinkUnlinkArmed = false; S.tapoUnlinkArmed = false; S.svcUnlinkArmed = null;
+  }
   async function signOut() {
     if (S.mode === 'live') { try { await api('logout', { method: 'POST' }); } catch (e) { /* signing out locally anyway */ } }
     wipeVault(); store.del('appKey'); store.del('snap');
     S.key = ''; S.me = null; S.ownMe = null; S.users = null; S.data = null; S.specs = {}; S.account = null;
     S.accountInvites = null; S.invitesHost = null; S.homeTenant = ''; S.ownHomes = [];
+    clearServiceState();
     S.adminHouseholds = null; S.adminSignupPaused = null; S.adminArmed = null; S.adminError = '';
     store.del('homeTenant'); store.del('ownHomes'); store.del('ownTenantId');
     S.authMode = 'login';
@@ -9583,7 +9625,7 @@ function kClockPicker() {
       shelly: [{ key: 'authKey', label: 'Shelly cloud auth key', type: 'password', required: true }, { key: 'server', label: 'Shelly server', type: 'text', required: true }],
       smartthings: [{ key: 'clientId', label: 'OAuth app Client ID', type: 'text', required: false, hint: 'Recommended: from your own SmartThings OAuth app (see note). Leave the OAuth fields blank to use a token instead.' }, { key: 'clientSecret', label: 'OAuth app Client Secret', type: 'password', required: false }, { key: 'authCode', label: 'Authorization code (one-time)', type: 'password', required: false, hint: 'Codes expire in about a minute — paste straight away.' }, { key: 'redirectUri', label: 'Redirect URL', type: 'text', required: false, hint: 'Exactly the redirect URI registered on your OAuth app, e.g. https://oauth.pstmn.io/v1/callback' }, { key: 'refreshToken', label: 'Refresh token (instead of a code)', type: 'password', required: false }, { key: 'token', label: 'Personal access token (alternative)', type: 'password', required: false, hint: 'New tokens expire after 24 hours — OAuth above lasts.' }],
       hue: [{ key: 'clientId', label: 'Hue client ID', type: 'text', required: true }, { key: 'clientSecret', label: 'Hue client secret', type: 'password', required: true }, { key: 'authCode', label: 'Authorization code', type: 'text', required: false }, { key: 'redirectUri', label: 'Callback URL', type: 'text', required: false }, { key: 'refreshToken', label: 'Hue refresh token', type: 'password', required: false }],
-      wiz: [],
+      wiz: [], cozylife: [],
       meross: [{ key: 'email', label: 'Meross email', type: 'email', required: true }, { key: 'password', label: 'Meross password', type: 'password', required: true }],
       yeelight: [{ key: 'email', label: 'Xiaomi email', type: 'email', required: true }, { key: 'password', label: 'Xiaomi password', type: 'password', required: true }, { key: 'region', label: 'Region (sg, de, us, cn)', type: 'text', required: false }],
       aqara: [{ key: 'email', label: 'Aqara email', type: 'email', required: true }, { key: 'password', label: 'Aqara password', type: 'password', required: true }],
@@ -9593,6 +9635,7 @@ function kClockPicker() {
     };
     const demoSvcNotes = {
       smartthings: 'Lights (including WiZ lights linked into SmartThings), plugs, locks, shades, thermostats/ACs and sensors. Recommended sign-in is OAuth, because personal access tokens now expire after 24 hours: create your own free SmartThings OAuth app (developer.smartthings.com \u2192 project \u2192 Automation \u2192 OAuth2, redirect URI https://oauth.pstmn.io/v1/callback, scopes r:devices:* w:devices:* x:devices:*), fill in Client ID/Secret/Redirect URL here first, approve at https://api.smartthings.com/oauth/authorize?client_id=YOUR_CLIENT_ID&scope=r:devices:*+w:devices:*+x:devices:*&response_type=code&redirect_uri=YOUR_REDIRECT_URL , then paste the code= value and save immediately \u2014 codes expire in about a minute. Tokens then refresh themselves.',
+      cozylife: 'CozyLife devices come in through SmartThings \u2014 CozyLife has no cloud API to sign in to (devices only talk on your home Wi-Fi). Set devices up in the CozyLife app, then in the SmartThings app: Devices \u2192 Add (+) \u2192 Add device, search \u201cCozyLife\u201d and sign in to your CozyLife account (no hub needed). Then link SmartThings here (OAuth recommended). Sensor readings can update slowly via SmartThings; switches, plugs and lights respond normally.',
       wiz: 'WiZ lights come in through SmartThings \u2014 WiZ has no email/password login of its own (Google, Apple or Facebook only), so there is nothing to type here. Instead: 1) In the WiZ app open Settings \u2192 Integrations \u2192 SmartThings; it shows a one-time code (valid about 5 minutes). 2) In the SmartThings app, add the WiZ integration and enter that code \u2014 your WiZ lights appear in SmartThings. One WiZ home per SmartThings account. 3) Come back here and link SmartThings (OAuth recommended). Your WiZ lights then show as SmartThings devices.'
     };
     const demoTimers = {};
@@ -9760,7 +9803,7 @@ function kClockPicker() {
       }
       if (path === 'service' || path.startsWith('service?')) {
         const svcId = (path.match(/[?&]s=([^&]+)/) || [])[1] || b.s || '';
-        if (!svcId) return { services: SVC_LIST.map(([id, name]) => ({ id, name, linked: !!demoSvcHomes[id], label: demoSvcHomes[id] ? 'demo@example.com' : (id === 'wiz' ? 'Via SmartThings' : null) })) };
+        if (!svcId) return { services: SVC_LIST.map(([id, name]) => ({ id, name, linked: !!demoSvcHomes[id], label: demoSvcHomes[id] ? 'demo@example.com' : ((id === 'wiz' || id === 'cozylife') ? 'Via SmartThings' : null) })) };
         if (opts && opts.method === 'POST' && b.action === 'devices') {
           return { devices: db.devices.filter((x) => x.svc === svcId).map((x) => ({ id: x.id, name: x.name, online: x.online, product: x.product, kind: x.kind, supported: true, homeId: Object.keys(demoSvcHomes[svcId] || {}).find((h) => (demoSvcHomes[svcId][h] || []).includes(x.id)) || null })) };
         }

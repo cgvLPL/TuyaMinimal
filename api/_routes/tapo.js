@@ -32,6 +32,7 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
       const pub = tenants.publicTapo(tenant);
       return { linked: !!pub, appConfigured: true, email: pub ? pub.email : null, tenant: true };
     }
+    await tp.ensureOwnerCreds();
     const cfg = tp.config();
     return { linked: await tp.isLinked(), appConfigured: tp.isConfigured(), email: cfg ? cfg.email : null, tenant: false };
   }
@@ -64,13 +65,15 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
     }
     const tenant = ctx.current().tenant;
     if (!ctx.isOwnerTenant() && tenant) await tenants.setTapo(tenant, email, password);
-    // Owner household: session is saved; lasting link needs TAPO_EMAIL/PASSWORD
-    // env (like eWeLink), otherwise it lasts until the refresh token expires.
+    // Owner household: save the login encrypted too (2.96.04) so an expired
+    // TP-Link session re-signs-in by itself instead of needing a relink.
+    else await tp.saveOwnerCreds(email, password);
     return { ok: true, linked: true, email };
   }
   if (action === 'unlink') {
     const tenant = ctx.current().tenant;
     if (!ctx.isOwnerTenant() && tenant) await tenants.clearTapo(tenant);
+    else await tp.clearOwnerCreds();
     await tp.clearSession();
     forget('tapo:devices');
     return { ok: true };

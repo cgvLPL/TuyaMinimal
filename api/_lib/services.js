@@ -20,7 +20,7 @@ const { TuyaError } = require('./tuya');
 
 const MODULES = [
   'govee', 'switchbot', 'lifx', 'shelly', 'smartthings', 'hue',
-  'wiz', 'meross', 'yeelight', 'aqara', 'sensibo', 'tado', 'roborock'
+  'wiz', 'cozylife', 'meross', 'yeelight', 'aqara', 'sensibo', 'tado', 'roborock'
 ];
 const SERVICES = MODULES.map((id) => require('./svc-' + id));
 const byId = (id) => SERVICES.find((s) => s.id === id) || null;
@@ -29,9 +29,12 @@ const homesKey = (svc) => svc.id + 'Homes';
 const HOMES_KEYS = SERVICES.map(homesKey);
 const PREFIXES = SERVICES.map((s) => s.prefix);
 
-// Owner household credentials: env vars win (documented in README/.env.example);
-// otherwise an encrypted record saved from the link form (needs the database
-// + TENANT_SECRET_KEY, both already required for public households).
+// Owner household credentials: an encrypted record saved from the link form
+// (or by token rotation) wins; env vars are the fallback seed. Saved-first
+// matters for OAuth services (Hue/tado/SmartThings): their refresh tokens
+// rotate and the env copy goes stale, so rotation must persist somewhere —
+// and a form link must not silently revert to different env credentials on
+// the next login. Unlink deletes the record and env applies again.
 function envCreds(svc) {
   const creds = {};
   let any = false;
@@ -49,41 +52,60 @@ async function ownerRecord(svc) {
 }
 async function credsFor(svc) {
   if (!ctx.isOwnerTenant()) return tenants.serviceConfigOf(ctx.current().tenant, svc.id);
-  const env = envCreds(svc);
-  if (env) return env;
   const rec = await ownerRecord(svc);
-  if (!rec || !rec.box) return null;
-  try { return JSON.parse(secrets.decrypt(rec.box)); } catch (e) { return null; }
+  if (rec && rec.box) {
+    try { return JSON.parse(secrets.decrypt(rec.box)); } catch (e) { /* fall through to env */ }
+  }
+  return envCreds(svc);
 }
 async function labelFor(svc) {
   if (!ctx.isOwnerTenant()) {
     const pub = tenants.publicService(ctx.current().tenant, svc.id);
     return pub ? pub.label : null;
   }
-  const env = envCreds(svc);
-  if (env) return svc.labelOf(env);
   const rec = await ownerRecord(svc);
-  return rec ? (rec.label || 'Linked') : null;
+  if (rec && rec.box) return rec.label || 'Linked';
+  const env = envCreds(svc);
+  return env ? svc.labelOf(env) : null;
 }
 async function isLinked(svc) { return !!(await credsFor(svc)); }
 
 // Persist (possibly rotated) credentials — OAuth refresh tokens change under
-// us (Hue/tado); clients call saveCreds(newCreds) when that happens.
-async function saveCreds(svc, creds) {
+// us (Hue/tado/SmartThings); clients call saveCreds(newCreds) when that
+// happens. Rotation saves are best-effort (a storage hiccup must not break
+// the device list that just succeeded); the link form passes
+// { required: true } so a link that cannot be stored fails loudly instead
+// of looking linked until the next login.
+async function saveCreds(svc, creds, opts) {
   const label = svc.labelOf(creds);
-  if (!ctx.isOwnerTenant()) {
-    const tenant = ctx.current().tenant;
-    if (tenant) await tenants.setService(tenant, svc.id, label, creds);
-    return;
+  try {
+    if (!ctx.isOwnerTenant()) {
+      const tenant = ctx.current().tenant;
+      if (tenant) await tenants.setService(tenant, svc.id, label, creds);
+      return;
+    }
+    if (!store.enabled() || !secrets.configured()) {
+      const names = svc.fields.map((f) => svc.env && svc.env[f.key]).filter(Boolean).join(' + ');
+      throw new TuyaError(
+        'Saving ' + svc.name + ' credentials needs the database and TENANT_SECRET_KEY (see README), ' +
+        'or set ' + names + ' in the server environment.', 'not_configured', 503);
+    }
+    await store.setJSON('svc:' + svc.id, { label, box: secrets.encrypt(JSON.stringify(creds)) });
+  } catch (e) {
+    if (opts && opts.required) throw e;
   }
-  if (envCreds(svc)) return; // env is the owner's source of truth
-  if (!store.enabled() || !secrets.configured()) {
-    const names = svc.fields.map((f) => svc.env && svc.env[f.key]).filter(Boolean).join(' + ');
-    throw new TuyaError(
-      'Saving ' + svc.name + ' credentials needs the database and TENANT_SECRET_KEY (see README), ' +
-      'or set ' + names + ' in the server environment.', 'not_configured', 503);
+}
+// Run fn(creds); if it fails and the stored credentials changed underneath
+// us (another instance rotated a single-use refresh token first), retry
+// once with the fresh copy instead of surfacing a spurious auth error.
+async function withFreshCreds(svc, fn) {
+  const creds = await credsFor(svc);
+  if (!creds) return null;
+  try { return await fn(creds); } catch (e) {
+    const next = await credsFor(svc).catch(() => null);
+    if (next && JSON.stringify(next) !== JSON.stringify(creds)) return fn(next);
+    throw e;
   }
-  await store.setJSON('svc:' + svc.id, { label, box: secrets.encrypt(JSON.stringify(creds)) });
 }
 async function clearCreds(svc) {
   forget(svc.id + ':devices');
@@ -98,16 +120,16 @@ async function clearCreds(svc) {
 // Devices with live status, shared ~30 s per household between state/status/
 // routes (same cadence as Tapo). Unlinked -> [] without touching the network.
 async function listDevices(svc, opts) {
-  const creds = await credsFor(svc);
-  if (!creds) return [];
-  const load = () => svc.listDevices(creds, (next) => saveCreds(svc, next));
+  if (!(await credsFor(svc))) return [];
+  const load = () => withFreshCreds(svc,
+    (creds) => svc.listDevices(creds, (next) => saveCreds(svc, next)));
   if (opts && opts.fresh) { forget(svc.id + ':devices'); return load(); }
   return cached(svc.id + ':devices', 30000, load);
 }
 async function command(svc, rawId, commands) {
-  const creds = await credsFor(svc);
-  if (!creds) throw new TuyaError(svc.name + ' is not linked. Link it in Me > Other Services.', 'not_linked', 401);
-  const ok = await svc.command(creds, rawId, commands, (next) => saveCreds(svc, next));
+  const ok = await withFreshCreds(svc,
+    (creds) => svc.command(creds, rawId, commands, (next) => saveCreds(svc, next)));
+  if (ok === null) throw new TuyaError(svc.name + ' is not linked. Link it in Me > Other Services.', 'not_linked', 401);
   forget(svc.id + ':devices');
   return ok;
 }

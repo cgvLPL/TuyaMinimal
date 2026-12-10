@@ -20,6 +20,7 @@ const APP_VER = '3.4.451';
 const ACCESS_KEY = '4d11b6b9d5ea4d19a829adbb9714b057';
 const SECRET_KEY = '6ed7d97f3e73467f8a5bab90b577ba4c';
 const SESSION_KEY = 'tapo:session';
+const CREDS_KEY = 'tapo:creds'; // owner household link-form login, password encrypted
 const TIMEOUT_MS = 10000;
 const ERR = { MFA: -20677, TOKEN_EXPIRED: -20651, REFRESH_EXPIRED: -20655, WRONG: -20601, LOCKED: -20675 };
 // TP-Link private CA chain (from the tplink-cloud-api package; the leaf in it
@@ -116,15 +117,45 @@ function tenantLogin() {
   if (!t || !t.tapo || !t.tapo.email) return null;
   return { email: t.tapo.email, password: secrets.decrypt(t.tapo.passwordBox) };
 }
+// Owner household: a login saved from the link form (encrypted, like a
+// tenant's) wins over TAPO_EMAIL/TAPO_PASSWORD env, which is the fallback
+// seed. Before 2.96.04 the owner form saved only the TP-Link session, so
+// the link died with the refresh token and had to be re-linked by hand.
+let ownerCredsCache = null; // { creds|null, at }
+async function ensureOwnerCreds() {
+  if (!ctx.isOwnerTenant()) return null;
+  if (ownerCredsCache && Date.now() - ownerCredsCache.at < 60000) return ownerCredsCache.creds;
+  let creds = null;
+  try {
+    const rec = store.enabled() ? await store.getJSON(CREDS_KEY, null) : null;
+    if (rec && rec.email && rec.box) creds = { email: rec.email, password: secrets.decrypt(rec.box) };
+  } catch (e) { creds = null; }
+  ownerCredsCache = { creds, at: Date.now() };
+  return creds;
+}
+async function saveOwnerCreds(email, password) {
+  if (!store.enabled() || !secrets.configured()) {
+    throw new TuyaError('Saving the Tapo login needs the database and TENANT_SECRET_KEY (see README), ' +
+      'or set TAPO_EMAIL + TAPO_PASSWORD in the server environment.', 'not_configured', 503);
+  }
+  await store.setJSON(CREDS_KEY, { email, box: secrets.encrypt(password) });
+  ownerCredsCache = { creds: { email, password }, at: Date.now() };
+}
+async function clearOwnerCreds() {
+  ownerCredsCache = { creds: null, at: Date.now() };
+  try { await store.del(CREDS_KEY); } catch (e) {}
+}
 function config() {
   if (!ctx.isOwnerTenant()) return tenantLogin();
+  if (ownerCredsCache && ownerCredsCache.creds) return ownerCredsCache.creds;
   if (process.env.TAPO_EMAIL && process.env.TAPO_PASSWORD) {
     return { email: process.env.TAPO_EMAIL, password: process.env.TAPO_PASSWORD };
   }
   return null;
 }
-function isConfigured() { return !!config(); }
+function isConfigured() { return true; } // link form always available
 async function isLinked() {
+  await ensureOwnerCreds();
   if (config()) return true;
   const s = await loadSession();
   return !!(s && s.token);
@@ -236,6 +267,7 @@ async function refreshSession(session) {
 }
 // A working session: stored one, refreshed on expiry, full re-login as last resort.
 async function session() {
+  await ensureOwnerCreds();
   const cfg = config();
   let s = await loadSession();
   if (s && s.token && (!cfg || s.email === cfg.email)) return s;
@@ -401,5 +433,5 @@ async function runActions(actions) {
 module.exports = {
   isConfigured, isLinked, config, tenantLogin, loginWithPassword, clearSession,
   getAllDevices, mapDevice, classify, statusOf, commandParams, setStatus, runActions,
-  signHeaders, _setTransportForTests, SESSION_KEY
+  signHeaders, _setTransportForTests, SESSION_KEY, ensureOwnerCreds, saveOwnerCreds, clearOwnerCreds
 };

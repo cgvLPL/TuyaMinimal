@@ -137,8 +137,9 @@ async function setup(req, body) {
     throw new TuyaError('Tuya didn\'t accept those credentials: ' + (e.message || 'check the Access ID, Secret, UID and region.')
       + ' Nothing was saved.', e.code || 'tuya_rejected', 400);
   }
-  tenant.tuya = { clientId, uid, region, irHub, secretBox: secrets.encrypt(secret) };
-  await tenants.saveTenant(tenant);
+  await tenants.mutateTenant(tenant, (t) => {
+    t.tuya = { clientId, uid, region, irHub, secretBox: secrets.encrypt(secret) };
+  });
   return {
     ok: true,
     homes: Array.isArray(homes) ? homes.map((h) => ({ id: String(h.home_id), name: h.name })) : [],
@@ -195,8 +196,8 @@ const authHandler = handler(['GET', 'POST'], async (req, body) => {
       const tenant = requireTenantOwner(req);
       if (!auth.verifyPassword(String(body.current || ''), tenant.hash)) throw bad('Your current password isn\'t right.');
       tenants.checkAccountPassword(body.password);
-      tenant.hash = auth.hashPassword(body.password);
-      await tenants.saveTenant(tenant);
+      const newHash = auth.hashPassword(body.password);
+      await tenants.mutateTenant(tenant, (t) => { t.hash = newHash; });
       // Keep this device signed in; sign out the household's other sessions.
       const mine = 'sess:' + shaHex(req.headers['x-app-key'] || '');
       const sessions = await store.listPrefix('sess:').catch(() => []);

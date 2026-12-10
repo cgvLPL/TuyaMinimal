@@ -141,13 +141,28 @@ function publicEwelink(tenant) {
   if (!tenant || !tenant.ewelink || !tenant.ewelink.email) return null;
   return { email: tenant.ewelink.email, countryCode: tenant.ewelink.countryCode || '+86' };
 }
+// Mutate the freshest copy of the record: the tenant object in the request
+// context was read at sign-in resolution, so saving it whole after a parallel
+// request linked another service (or rotated a token) would silently drop
+// that link — the household would look unlinked on next login. Re-read,
+// mutate, save, then sync the caller's copy.
+async function mutateTenant(tenant, fn) {
+  const fresh = (await getTenant(tenant.id)) || tenant;
+  fn(fresh);
+  await saveTenant(fresh);
+  if (fresh !== tenant) {
+    for (const k of Object.keys(tenant)) delete tenant[k];
+    Object.assign(tenant, fresh);
+  }
+  return fresh;
+}
 async function setEwelink(tenant, email, password, countryCode) {
-  tenant.ewelink = { email, countryCode: countryCode || '+86', passwordBox: secrets.encrypt(password) };
-  await saveTenant(tenant);
+  await mutateTenant(tenant, (t) => {
+    t.ewelink = { email, countryCode: countryCode || '+86', passwordBox: secrets.encrypt(password) };
+  });
 }
 async function clearEwelink(tenant) {
-  delete tenant.ewelink;
-  await saveTenant(tenant);
+  await mutateTenant(tenant, (t) => { delete t.ewelink; });
 }
 // Tapo account login for a public household (2.95.00), same shape as eWeLink:
 // email in the clear, password encrypted, never returned.
@@ -160,12 +175,10 @@ function publicTapo(tenant) {
   return { email: tenant.tapo.email };
 }
 async function setTapo(tenant, email, password) {
-  tenant.tapo = { email, passwordBox: secrets.encrypt(password) };
-  await saveTenant(tenant);
+  await mutateTenant(tenant, (t) => { t.tapo = { email, passwordBox: secrets.encrypt(password) }; });
 }
 async function clearTapo(tenant) {
-  delete tenant.tapo;
-  await saveTenant(tenant);
+  await mutateTenant(tenant, (t) => { delete t.tapo; });
 }
 // Generic Other Services credentials (2.96.00): tenant.services[id] =
 // { label, box } where box encrypts the whole credentials object (API keys,
@@ -179,13 +192,13 @@ function publicService(tenant, id) {
   return { label: tenant.services[id].label || 'Linked' };
 }
 async function setService(tenant, id, label, creds) {
-  tenant.services = tenant.services || {};
-  tenant.services[id] = { label: label || 'Linked', box: secrets.encrypt(JSON.stringify(creds || {})) };
-  await saveTenant(tenant);
+  await mutateTenant(tenant, (t) => {
+    t.services = t.services || {};
+    t.services[id] = { label: label || 'Linked', box: secrets.encrypt(JSON.stringify(creds || {})) };
+  });
 }
 async function clearService(tenant, id) {
-  if (tenant.services) delete tenant.services[id];
-  await saveTenant(tenant);
+  await mutateTenant(tenant, (t) => { if (t.services) delete t.services[id]; });
 }
 function publicServices(tenant) {
   const out = {};
@@ -297,7 +310,7 @@ module.exports = {
   tuyaConfigOf, ewelinkConfigOf, publicEwelink, setEwelink, clearEwelink,
   tapoConfigOf, publicTapo, setTapo, clearTapo,
   serviceConfigOf, publicService, setService, clearService, publicServices,
-  publicAccount, deleteTenant, rateLimit,
+  publicAccount, deleteTenant, rateLimit, mutateTenant,
   signupPaused, setSignupPaused, listHouseholds, setTenantDisabled,
   emailConfigured, issueToken, redeemToken, verifyTurnstile
 };

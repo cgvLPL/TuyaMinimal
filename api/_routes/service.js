@@ -73,7 +73,7 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
     // rotate credentials during the test (OAuth); keep the newest copy.
     let latest = creds;
     await svc.listDevices(creds, async (next) => { latest = next; });
-    await services.saveCreds(svc, latest);
+    await services.saveCreds(svc, latest, { required: true });
     const { forget } = require('../_lib/cache');
     forget(svc.id + ':devices');
     return { ok: true, linked: true, label: svc.labelOf(latest) };

@@ -41,7 +41,10 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
       const pub = tenants.publicEwelink(tenant);
       return { linked: !!pub, appConfigured: true, mode: 'unofficial', email: pub ? pub.email : null, tenant: true };
     }
-    return { linked: await ew.isLinked(), appConfigured: ew.isConfigured(), mode: ew.mode() };
+    await ew.ensureOwnerCreds();
+    const login = ew.ownerLogin();
+    return { linked: await ew.isLinked(), appConfigured: true, mode: ew.mode(),
+      email: login ? login.email : null, tenant: false };
   }
   const action = body && body.action;
   if (action === 'devices') {
@@ -56,19 +59,22 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
   }
   needAdmin(req);
   if (action === 'link') {
-    // Public household: test the eWeLink login live, then store it encrypted.
+    // Test the eWeLink login live, then store it encrypted — per household
+    // for public sign-ups, and for the owner household too (2.96.04), so
+    // expired tokens re-sign-in by themselves instead of needing a relink.
     const tenant = ctx.current().tenant;
-    if (ctx.isOwnerTenant() || !tenant) throw new TuyaError('This server signs in with the eWeLink account set on the server.', 'bad_request', 400);
     await tenants.rateLimit(req, 'ewelink-link', 10, 3600);
     const email = tenants.normalizeEmail(body.email);
     const password = typeof body.password === 'string' ? body.password : '';
     if (!password || password.length > 128) throw new TuyaError('Enter your eWeLink password.', 'bad_request', 400);
     const cc = /^\+\d{1,4}$/.test(String(body.countryCode || '')) ? String(body.countryCode) : '+86';
     await ew.loginWithPassword({ email, password, countryCode: cc });
-    await tenants.setEwelink(tenant, email, password, cc);
+    if (!ctx.isOwnerTenant() && tenant) await tenants.setEwelink(tenant, email, password, cc);
+    else await ew.saveOwnerCreds(email, password, cc);
     return { ok: true, linked: true, email };
   }
   if (action === 'login') {
+    await ew.ensureOwnerCreds();
     if (ew.mode() !== 'unofficial') throw new TuyaError('This server uses the eWeLink sign-in page.', 'bad_request', 400);
     await ew.loginWithPassword();
     return { ok: true, linked: true };
@@ -88,6 +94,7 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
       await ew.clearToken();
       return { ok: true };
     }
+    await ew.clearOwnerCreds();
     await ew.revoke();
     return { ok: true };
   }

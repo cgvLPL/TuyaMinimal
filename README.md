@@ -243,13 +243,19 @@ stored encrypted, and unlinking deletes it. Tapo plugs/bulbs assigned to a
 home show as tiles and work in scenes/automations (unofficial TP-Link cloud;
 cameras, hubs and power strips aren't supported yet; accounts with
 two-factor authentication must turn it off to link, then back on). The owner
-household can set `TAPO_EMAIL`/`TAPO_PASSWORD` env instead.
+household can link in the app the same way (saved encrypted) or set
+`TAPO_EMAIL`/`TAPO_PASSWORD` / `EWELINK_EMAIL`/`EWELINK_PASSWORD` env as a
+fallback seed; a saved in-app link wins over env, and unlinking deletes it.
+Links are household state, not session state: signing out/in, changing the
+account password, or a new device never requires relinking.
 
 **Other Services (2.96.00):** Govee, SwitchBot, LIFX, Shelly, SmartThings,
 Philips Hue, Meross, Yeelight / Xiaomi, Aqara, Sensibo, tado and
-Roborock link the same way (WiZ has no direct login — link WiZ into
-SmartThings via WiZ app Settings → Integrations → SmartThings, then link
-SmartThings; Roborock is read-only state/battery) under Me → Other Services — per household,
+Roborock link the same way (WiZ and CozyLife have no direct login —
+link WiZ into SmartThings via WiZ app Settings → Integrations →
+SmartThings, and CozyLife via SmartThings Devices → Add device →
+search CozyLife and sign in to the CozyLife account, then link
+SmartThings here; Roborock is read-only state/battery) under Me → Other Services — per household,
 credentials tested live before saving and stored encrypted, devices
 assigned to a home merge in as tiles and work in scenes/automations.
 Official APIs where they exist (Govee/SwitchBot/LIFX/Shelly/Sensibo API

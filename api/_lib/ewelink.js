@@ -27,6 +27,7 @@ const WS_TIMEOUT_MS = 10000;
 // on load and exchanges the code. No new serverless function file needed.
 const REDIRECT_URL = 'https://tuya-minimal.vercel.app/';
 const TOKEN_KEY = 'ewelink:token';
+const CREDS_KEY = 'ewelink:creds'; // owner household link-form login, password encrypted
 const TIMEOUT_MS = 8000;   // per request to eWeLink, like Tuya
 
 // Two ways in:
@@ -51,9 +52,48 @@ function tenantLogin() {
   return { email: t.ewelink.email, countryCode: t.ewelink.countryCode || '+86',
     password: secrets.decrypt(t.ewelink.passwordBox) };
 }
+// Owner household: a login saved from the link form (encrypted, like a
+// tenant's) or EWELINK_EMAIL/EWELINK_PASSWORD env signs in unofficially and
+// re-signs-in by itself when tokens expire; the official OAuth app is the
+// fallback. ensureOwnerCreds() loads the saved login into a short-lived
+// cache so the sync mode()/config() below can see it on cold starts.
+let ownerCredsCache = null; // { creds|null, at }
+async function ensureOwnerCreds() {
+  if (!ctx.isOwnerTenant()) return null;
+  if (ownerCredsCache && Date.now() - ownerCredsCache.at < 60000) return ownerCredsCache.creds;
+  let creds = null;
+  try {
+    const rec = store.enabled() ? await store.getJSON(CREDS_KEY, null) : null;
+    if (rec && rec.email && rec.box) {
+      creds = { email: rec.email, countryCode: rec.countryCode || '+86', password: secrets.decrypt(rec.box) };
+    }
+  } catch (e) { creds = null; }
+  ownerCredsCache = { creds, at: Date.now() };
+  return creds;
+}
+async function saveOwnerCreds(email, password, countryCode) {
+  if (!store.enabled() || !secrets.configured()) {
+    throw new TuyaError('Saving the eWeLink login needs the database and TENANT_SECRET_KEY (see README), ' +
+      'or set EWELINK_EMAIL + EWELINK_PASSWORD in the server environment.', 'not_configured', 503);
+  }
+  const cc = countryCode || '+86';
+  await store.setJSON(CREDS_KEY, { email, countryCode: cc, box: secrets.encrypt(password) });
+  ownerCredsCache = { creds: { email, countryCode: cc, password }, at: Date.now() };
+}
+async function clearOwnerCreds() {
+  ownerCredsCache = { creds: null, at: Date.now() };
+  try { await store.del(CREDS_KEY); } catch (e) {}
+}
+function ownerLogin() {
+  if (ownerCredsCache && ownerCredsCache.creds) return ownerCredsCache.creds;
+  if (process.env.EWELINK_EMAIL && process.env.EWELINK_PASSWORD) {
+    return { email: process.env.EWELINK_EMAIL, password: process.env.EWELINK_PASSWORD, countryCode: '+86' };
+  }
+  return null;
+}
 function mode() {
   if (!ctx.isOwnerTenant()) return tenantLogin() ? 'unofficial' : null;
-  if (process.env.EWELINK_EMAIL && process.env.EWELINK_PASSWORD) return 'unofficial';
+  if (ownerLogin()) return 'unofficial';
   if (process.env.EWELINK_APPID && process.env.EWELINK_APPSECRET) return 'official';
   return null;
 }
@@ -69,9 +109,7 @@ function config() {
     // (e.g. Smatrul) that a developer APPID may not. EWELINK_APPID/SECRET belong
     // to official mode below and must not leak into the account login.
     const pairs = APP_PAIRS;
-    const login = ctx.isOwnerTenant()
-      ? { email: process.env.EWELINK_EMAIL, password: process.env.EWELINK_PASSWORD, countryCode: '+86' }
-      : tenantLogin();
+    const login = ctx.isOwnerTenant() ? ownerLogin() : tenantLogin();
     return { mode: m, appid: pairs[0].appid, secret: pairs[0].secret, pairs, ...login };
   }
   if (m === 'official') return { mode: m, appid: process.env.EWELINK_APPID, secret: process.env.EWELINK_APPSECRET };
@@ -123,6 +161,7 @@ async function clearToken() {
   try { await store.del(TOKEN_KEY); } catch (e) { /* already gone */ }
 }
 async function isLinked() {
+  await ensureOwnerCreds();
   const tok = await loadToken();
   if (tok && tok.at) return true;
   // Account-login mode signs in on demand, so a configured server counts as linked.
@@ -257,6 +296,7 @@ async function getAccessToken(cfg) {
 
 // Authenticated call. Retries once with a fresh token if eWeLink says the token is stale.
 async function callAuthed(method, path, bodyObj) {
+  await ensureOwnerCreds();
   const cfg = config();
   let tok = await getAccessToken(cfg);
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -311,9 +351,11 @@ async function exchangeCode(code, region) {
 
 // Take the link away on eWeLink's side too (best effort), then forget the stored token.
 async function revoke() {
-  const cfg = config();
+  await ensureOwnerCreds();
+  let cfg = null;
+  try { cfg = config(); } catch (e) { /* nothing configured: just clear the token */ }
   const tok = await loadToken();
-  if (cfg.mode === 'official' && tok && tok.at) {
+  if (cfg && cfg.mode === 'official' && tok && tok.at) {
     try { await rawRequest(cfg, HOSTS[tok.region] || HOSTS.as, 'DELETE', '/v2/user/oauth/token', undefined, { bearer: tok.at }); } catch (e) { /* local unlink still stands */ }
   }
   await clearToken();
@@ -410,6 +452,7 @@ async function wsControl(tok, device, params) {
 }
 
 async function setStatus(id, params) {
+  await ensureOwnerCreds();
   let out = params;
   let thing = null;
   if (params && typeof params.switch === 'string') {
@@ -566,6 +609,7 @@ async function runActions(actions) {
 
 module.exports = {
   isConfigured, isLinked, config, mode, loginWithPassword, authUrl, exchangeCode, revoke, clearToken, tenantLogin,
+  ensureOwnerCreds, saveOwnerCreds, clearOwnerCreds, ownerLogin,
   getFamilies, getThings, getStatus, setStatus, getAllThings,
   mapThing, commandParams, switchState, switchStatus, channelCap, signAuth, signGet, signPost, nonce,
   runActions,
