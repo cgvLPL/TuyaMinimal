@@ -261,9 +261,13 @@ assigned to a home merge in as tiles and work in scenes/automations.
 Official APIs where they exist (Govee/SwitchBot/LIFX/Shelly/Sensibo API
 keys/tokens); Meross/Yeelight/Aqara/Roborock use unofficial cloud sign-in
 (email + password, can break if the vendor changes it); Hue/tado/SmartThings
-use user-supplied OAuth credentials with self-refreshing tokens (SmartThings
-personal access tokens expire after 24 hours, so OAuth is recommended there;
-see each link page).
+use user-supplied OAuth credentials with self-refreshing tokens. SmartThings
+caveat (since 4 Nov 2026): its API needs a paid plan — Developer Plan
+US$4.99/month, only US/Korea/Belgium/France/Germany/Italy/Netherlands/Spain/
+Sweden/UK; Business Plan usage-based, no country limit
+(partners@smartthings.com) — and creating an OAuth app requires the plan;
+from 15 Dec 2026 API calls without one are refused. A SmartThings personal
+access token (24-hour expiry) is a short-term test only. See each link page.
 The owner household can link in the app (saved encrypted; needs the
 database + `TENANT_SECRET_KEY`) or set the env vars in `.env.example`.
 Household members sign in with the household email + their own People password.

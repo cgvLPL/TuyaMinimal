@@ -16,9 +16,10 @@
 // the CozyLife app are linked into SmartThings by signing in to the
 // CozyLife account from the SmartThings app (Devices -> Add (+) ->
 // Add device -> search "CozyLife" -> sign in / approve), then controlled
-// here through the SmartThings service (svc-smartthings.js), OAuth
-// sign-in recommended because SmartThings personal access tokens expire
-// after 24 hours. Caveat: sensor values via this integration can refresh
+// here through the SmartThings service (svc-smartthings.js). Note: since
+// 2026-11-04 SmartThings API access needs a paid plan (Developer
+// US$4.99/month in limited countries only; Business usage-based) and PATs
+// last 24 hours, so the lasting link may not be available everywhere. Caveat: sensor values via this integration can refresh
 // slowly (CozyLife-side polling; SmartThings community reports), while
 // switches/lights/plugs respond normally.
 //
@@ -50,8 +51,10 @@ const NOTE =
   '→ Add (+) → Add device, search “CozyLife”, and sign in to your ' +
   'CozyLife account to approve the link — your CozyLife devices appear ' +
   'in SmartThings (no hub needed). 3) Come back here and link ' +
-  'SmartThings (OAuth recommended: SmartThings personal access tokens ' +
-  'expire after 24 hours). Your CozyLife devices then show as ' +
+  'SmartThings. Note: SmartThings API access now needs a paid ' +
+  'SmartThings plan (Developer plan only in some countries) — a ' +
+  'personal access token works as a 24-hour test, but may stop once ' +
+  'enforcement starts on 15 Dec 2026. Your CozyLife devices then show as ' +
   'SmartThings devices — assign them to a home and they work in scenes ' +
   'and automations like everything else. Note: CozyLife sensor readings ' +
   'can update slowly through SmartThings; switches, plugs and lights ' +

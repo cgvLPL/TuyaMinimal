@@ -505,6 +505,13 @@ async function call(route, method, body, key, query, headers) {
       'cozylife: page guides the SmartThings route');
     ok(cozy.staticLabel === 'Via SmartThings' && cozy.fields.length === 0,
       'cozylife: list label says Via SmartThings, no credential form');
+    ok(/paid plan/.test(st.note) && /Country Not Supported/.test(st.note) &&
+       /15 Dec 2026/.test(st.note) && !/free SmartThings OAuth app/.test(st.note),
+      'smartthings: note states paid-plan requirement, no free-app promise');
+    ok(/paid SmartThings plan/.test(wiz.note) && /24-hour test/.test(wiz.note),
+      'wiz: note carries SmartThings paid-plan caveat');
+    ok(/paid SmartThings plan/.test(cozy.note) && /24-hour test/.test(cozy.note),
+      'cozylife: note carries SmartThings paid-plan caveat');
   }
 
   console.log('generic Other Services (2.96.00): per-service link/isolation/command/unlink');

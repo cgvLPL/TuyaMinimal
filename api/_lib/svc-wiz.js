@@ -17,8 +17,10 @@
 // (valid ~5 minutes) that links the WiZ home into a SmartThings account;
 // the lights then appear in SmartThings as ordinary switch / switchLevel /
 // colorControl / colorTemperature devices and are controlled here through
-// the SmartThings service (svc-smartthings.js), OAuth sign-in recommended
-// because SmartThings personal access tokens expire after 24 hours.
+// the SmartThings service (svc-smartthings.js). Note: since 2026-11-04
+// SmartThings API access needs a paid plan (Developer US$4.99/month in
+// limited countries only; Business usage-based) and PATs last 24 hours,
+// so the lasting link may not be available in every country.
 // Caveat: one WiZ home per SmartThings account.
 //
 // So this module still implements the shared service interface honestly:
@@ -52,8 +54,10 @@ const NOTE =
   '→ SmartThings; it shows a one-time code (valid about 5 minutes). ' +
   '2) In the SmartThings app, add the WiZ integration and enter that code ' +
   '— your WiZ lights appear in SmartThings. One WiZ home per SmartThings ' +
-  'account. 3) Come back here and link SmartThings (OAuth recommended: ' +
-  'SmartThings personal access tokens expire after 24 hours). Your WiZ ' +
+  'account. 3) Come back here and link SmartThings. Note: SmartThings ' +
+  'API access now needs a paid SmartThings plan (Developer plan only in ' +
+  'some countries) — a personal access token works as a 24-hour test, ' +
+  'but may stop once enforcement starts on 15 Dec 2026. Your WiZ ' +
   'lights then show as SmartThings devices — assign them to a home and ' +
   'they work in scenes and automations like everything else.';
 

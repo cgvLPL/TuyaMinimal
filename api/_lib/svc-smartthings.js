@@ -1,10 +1,16 @@
 // SmartThings service client (REST API v1) for TuyaMinimal.
 // Auth, two ways per household:
-//  1. OAuth (recommended, 2.96.02): the household registers its own
-//     SmartThings OAuth app (Developer Workspace project -> Automation ->
-//     OAuth2, or SmartThings CLI `smartthings apps:create`, type
-//     "OAuth-In App") with scopes r:devices:* w:devices:* x:devices:* and a
-//     redirect URI, approves it in the browser, and pastes the one-time
+//  1. OAuth (2.96.02): the household uses its own SmartThings API
+//     Access/OAuth app with scopes r:devices:* w:devices:* x:devices:* and
+//     a redirect URI, approves it in the browser, and pastes the one-time
+//     NOTE (verified 2026-12-10): since 2026-11-04 creating such an app
+//     (console or CLI `smartthings smartapps:create`) requires a paid
+//     SmartThings API plan — Developer Plan US$4.99/month, only US, Korea,
+//     Belgium, France, Germany, Italy, Netherlands, Spain, Sweden, UK
+//     ("Country Not Supported" elsewhere); Business Plan usage-based, no
+//     country limit (partners@smartthings.com). From 2026-12-15 API calls
+//     without a plan are refused (402). OAuth fields remain for households
+//     with a plan or an existing app; the PAT below is a short-term test.
 //     authorization code here. We exchange it at
 //     POST https://api.smartthings.com/oauth/token (HTTP Basic
 //     clientId:clientSecret, form grant_type=authorization_code) for an
@@ -16,7 +22,8 @@
 //     integrations/oauth and .../token-management.
 //  2. Personal access token (legacy alternative): Bearer token from
 //     account.smartthings.com/tokens. PATs created after 2024-12-30 expire
-//     after 24 hours and legacy PATs expire 2026-12-15, hence OAuth first.
+//     after 24 hours and legacy PATs expire 2026-12-15 — short-term test
+//     only, not a lasting link.
 // Devices expose components (main, outlet1, ...), each with capabilities
 // (switch, switchLevel, ...); status is GET /v1/devices/{id}/status ->
 // components[comp][capability][attr].value, commands are
@@ -55,7 +62,7 @@ function credsOf(creds) {
     return out;
   }
   if (!out.token) {
-    throw new TuyaError('SmartThings is not linked. Add your OAuth app details (recommended) or a personal access token in Me > Other Services.', 'not_linked', 401);
+    throw new TuyaError('SmartThings is not linked. Add your OAuth app details (needs a paid SmartThings API plan) or a personal access token in Me > Other Services.', 'not_linked', 401);
   }
   return out;
 }
@@ -179,7 +186,7 @@ async function call(creds, saveCreds, method, path, bodyObj, retried) {
     }
     throw new TuyaError(c.oauth
       ? 'SmartThings rejected the OAuth sign-in — the refresh token may have expired (about 29 days unused). Approve your app again and paste a fresh authorization code.'
-      : 'SmartThings rejected the token — it may have expired (new personal access tokens last 24 hours). Create a fresh one at account.smartthings.com/tokens, or switch to OAuth above.', 'unauthorized', 401);
+      : 'SmartThings rejected the token — it may have expired (new personal access tokens last 24 hours), or the account has no paid SmartThings API plan (required from 15 Dec 2026). Create a fresh token at account.smartthings.com/tokens to test, or link OAuth above if you have a plan.', 'unauthorized', 401);
   }
   if (res.status === 429) throw new TuyaError('SmartThings is rate-limiting requests. Try again in a moment.', 'rate_limited', 429);
   if (!res.ok || !json || typeof json !== 'object') {
@@ -438,12 +445,12 @@ module.exports = {
   name: 'SmartThings',
   prefix: 'st-',
   fields: [
-    { key: 'clientId', label: 'OAuth app Client ID', type: 'text', required: false, hint: 'Recommended: from your own SmartThings OAuth app (see note). Leave the OAuth fields blank to use a token instead.' },
+    { key: 'clientId', label: 'OAuth app Client ID', type: 'text', required: false, hint: 'From your own SmartThings OAuth app — creating one needs a paid SmartThings API plan (see note). Leave the OAuth fields blank to use a token instead.' },
     { key: 'clientSecret', label: 'OAuth app Client Secret', type: 'password', required: false },
     { key: 'authCode', label: 'Authorization code (one-time)', type: 'password', required: false, hint: 'Approve your app in the browser (see note), then paste the code= value from the redirect URL straight away — codes expire in about a minute. Exchanged once for tokens that refresh themselves.' },
     { key: 'redirectUri', label: 'Redirect URL', type: 'text', required: false, hint: 'Exactly the redirect URI registered on your OAuth app, e.g. https://oauth.pstmn.io/v1/callback' },
     { key: 'refreshToken', label: 'Refresh token (instead of a code)', type: 'password', required: false, hint: 'Only if you already obtained one elsewhere. It rotates on every refresh and is re-saved automatically.' },
-    { key: 'token', label: 'Personal access token (alternative)', type: 'password', required: false, hint: 'From account.smartthings.com/tokens with device read + execute scopes (r:devices:*, x:devices:*). New tokens expire after 24 hours — OAuth above lasts.' }
+    { key: 'token', label: 'Personal access token (alternative)', type: 'password', required: false, hint: 'From account.smartthings.com/tokens with device read + execute scopes (r:devices:*, x:devices:*). Short-term test only: new tokens expire after 24 hours.' }
   ],
   env: {
     clientId: 'SMARTTHINGS_CLIENT_ID',
@@ -453,7 +460,7 @@ module.exports = {
     refreshToken: 'SMARTTHINGS_REFRESH_TOKEN',
     token: 'SMARTTHINGS_TOKEN'
   },
-  note: 'Lights (including WiZ lights linked into SmartThings), plugs, locks, shades, thermostats/ACs and sensors from your SmartThings account, mapped by capability. Recommended sign-in is OAuth, because personal access tokens now expire after 24 hours: 1) Create your own free SmartThings OAuth app — developer.smartthings.com, sign in with your Samsung account, create a project, then Automation → OAuth2 (if that option is missing, use the SmartThings CLI: smartthings apps:create, type "OAuth-In App"). Set the redirect URI to https://oauth.pstmn.io/v1/callback (or any https URL whose address bar you can read) and scopes r:devices:* w:devices:* x:devices:*, then copy the Client ID + Client Secret. 2) Fill in Client ID, Client Secret and Redirect URL here first, then in a browser open https://api.smartthings.com/oauth/authorize?client_id=YOUR_CLIENT_ID&scope=r:devices:*+w:devices:*+x:devices:*&response_type=code&redirect_uri=YOUR_REDIRECT_URL , sign in and approve. 3) Copy the code= value from the redirect address bar into "Authorization code" and save immediately — codes expire in about a minute. Tokens then refresh themselves (re-approve only if unused for about a month). Or skip OAuth and paste a personal access token instead, accepting the 24-hour expiry.',
+  note: 'Lights (including WiZ and CozyLife devices linked into SmartThings), plugs, locks, shades, thermostats/ACs and sensors from your SmartThings account, mapped by capability. Heads-up: Since 4 Nov 2026 SmartThings API access needs a paid plan: the Developer Plan is US$4.99/month and only available in the US, Korea, Belgium, France, Germany, Italy, the Netherlands, Spain, Sweden and the UK (elsewhere the console shows “Country Not Supported”); the Business Plan is usage-based with no country limit (partners@smartthings.com). Creating an API Access/OAuth app — in the console or via the CLI (smartthings smartapps:create) — requires a plan, and from 15 Dec 2026 API calls without one are refused. If you already have an OAuth app (or a plan to create one — scopes r:devices:* w:devices:* x:devices:*, redirect URI e.g. https://oauth.pstmn.io/v1/callback): 1) Fill in Client ID, Client Secret and Redirect URL here first, then in a browser open https://api.smartthings.com/oauth/authorize?client_id=YOUR_CLIENT_ID&scope=r:devices:*+w:devices:*+x:devices:*&response_type=code&redirect_uri=YOUR_REDIRECT_URL , sign in and approve. 2) Copy the code= value from the redirect address bar into "Authorization code" and save immediately — codes expire in about a minute. Tokens then refresh themselves (re-approve only if unused for about a month). Without a plan, paste a personal access token from account.smartthings.com/tokens to test for 24 hours — expect it to stop working once plan enforcement starts on 15 Dec 2026.',
   labelOf: (c) => (c && (c.clientId || c.refreshToken) ? 'OAuth linked' : 'Token linked'),
   listDevices,
   command
