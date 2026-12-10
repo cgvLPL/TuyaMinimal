@@ -892,7 +892,7 @@ html.lock-scroll, html.lock-scroll body { height: 100%; overflow: hidden; oversc
 }
 
 /* ---------- Pull to refresh ---------- */
-html, body { overscroll-behavior-y: contain; }
+html, body { overscroll-behavior-x: none; overscroll-behavior-y: contain; }
 .ptr {
   position: fixed; left: 50%; top: calc(var(--safe-top) + 6px); z-index: 40;
   width: 40px; height: 40px; border-radius: 20px; display: flex; align-items: center; justify-content: center;
@@ -954,16 +954,13 @@ html, body { overscroll-behavior-y: contain; }
 .main.enter-forward { animation: enter-forward .26s cubic-bezier(.2, .8, .2, 1); }
 .main.enter-back { animation: enter-back .26s cubic-bezier(.2, .8, .2, 1); }
 .main.enter-fade { animation: enter-fade .18s ease-out; }
-.main.enter-back-soft { animation: enter-fade .2s ease-out; }
 @keyframes enter-forward { from { opacity: 0; transform: translateX(32px); } to { opacity: 1; transform: none; } }
 @keyframes enter-back { from { opacity: 0; transform: translateX(-32px); } to { opacity: 1; transform: none; } }
 @keyframes enter-fade { from { opacity: 0; } to { opacity: 1; } }
 
 /* ---------- Swipe back ---------- */
-.main.swiping { will-change: transform; box-shadow: -14px 0 30px rgba(0, 0, 0, 0.12); }
 @media (prefers-reduced-motion: reduce) {
-  .main.enter-forward, .main.enter-back, .main.enter-fade, .main.enter-back-soft { animation: none; }
-}
+  .main.enter-forward, .main.enter-back, .main.enter-fade, }
 .card.offline .card-switch { opacity: .4; }
 .energy-why .meta { line-height: 1.45; }
 .why-detail { display: inline-block; margin-top: 6px; font-size: 11px; opacity: .8; }

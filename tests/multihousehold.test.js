@@ -809,5 +809,24 @@ async function call(route, method, body, key, query, headers) {
   const stillO = await call('settings', 'GET', null, O);
   ok(stillO.body.icons.devO === 'fan', 'owner untouched by B deletion');
 
+  console.log('no swipe-back edge guard (2.96.07)');
+  {
+    const fs = require('fs'); const path = require('path');
+    const appJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    ok(!appJs.includes('Swipe back from the left edge'), 'app swipe-back gesture removed');
+    const m = appJs.match(/const EDGE_GUARD_PX = (\d+);\s*const edgeGuardBlocks = ([^;]+);/);
+    ok(!!m, 'edge guard logic present');
+    const EDGE_GUARD_PX = Number(m[1]);
+    const edgeGuardBlocks = eval(m[2]);
+    ok(edgeGuardBlocks(0, 60, 4) === true, 'rightward drag from left edge blocked');
+    ok(edgeGuardBlocks(24, 60, 4) === true, 'drag starting at 24px blocked');
+    ok(edgeGuardBlocks(25, 60, 4) === false, 'drag starting past edge zone untouched');
+    ok(edgeGuardBlocks(0, 8, 2) === false, 'small movement untouched');
+    ok(edgeGuardBlocks(0, 60, 80) === false, 'vertical-dominant drag untouched (scroll/dim)');
+    ok(edgeGuardBlocks(0, -60, 4) === false, 'leftward drag untouched');
+    const css = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.css'), 'utf8');
+    ok(css.includes('overscroll-behavior-x: none'), 'overscroll-behavior-x none set');
+  }
+
   console.log('\nAll ' + passed + ' checks passed.');
 })().catch((e) => { console.error('\nFAILED:', e.message); process.exit(1); });

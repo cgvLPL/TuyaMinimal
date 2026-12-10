@@ -4,6 +4,7 @@
 
   // Shown in Me > About > Version, newest first. Add an entry with every release.
   const CHANGELOG = [
+    {"v": "2.96.07", "items": ["Swiping right from the left edge no longer goes back, anywhere in the app — use the back button or the tab bar instead. Wall tablet face swiping, dimming, sliders and scrolling are unchanged."]},
     {"v": "2.96.06", "items": ["Party mode for lights: open a light and turn on Party mode to flash it to a beat (30–180 BPM, optional colour cycling on colour lights), or use the new Party tile in Scenes to flash several lights together — pick the lights and tempo with the pencil. It runs while the app is open in the foreground, stops by itself after 30 minutes, and puts each light back how it was when it stops."]},
     {"v": "2.96.05", "items": ["SmartThings guidance corrected: since 4 Nov 2026 SmartThings API access needs a paid plan (Developer US$4.99/month in limited countries only; Business usage-based), so creating a free OAuth app is no longer possible and the SmartThings, WiZ and CozyLife pages now say so plainly. A personal access token still tests the link for 24 hours; OAuth fields remain for households with a plan or an existing app."]},
     {"v": "2.96.04", "items": ["Other Services links now stick for good: signing out and back in, changing your password, or opening the app on another device never asks you to link eWeLink, Tapo or any Other Service again. The owner household's Tapo and eWeLink form links are saved encrypted like everyone else's (before, they could expire with the vendor session), a service that fails to load now says Unavailable instead of looking unlinked, and signing out clears the previous account's service status from the screen.", "CozyLife joins Other Services via SmartThings: CozyLife has no cloud sign-in this app can use (devices only talk on your home Wi-Fi), so its page guides the official route — link CozyLife inside the SmartThings app, then link SmartThings here and your CozyLife devices arrive with tiles, scenes and automations."]},
@@ -3660,8 +3661,6 @@
   };
   document.addEventListener('pointerdown', (e) => {
     if (e.button > 0 || e.isPrimary === false) return;
-    // The leftmost 24px on the phone is the swipe-back edge; leave it to that gesture.
-    if (route().view !== 'kiosk' && e.clientX <= 24) return;
     const tile = dimTileOf(e.target);
     if (!tile) return;
     const d = findDevice(tile.dataset.cardId || tile.dataset.id);
@@ -8108,7 +8107,7 @@ function kClockPicker() {
   }
 
   // Gentle page transitions: deeper screens slide in from the right, going back slides from the left,
-  // switching tabs fades. Skipped after a swipe-back (it already animated) and for reduced motion.
+  // switching tabs fades. Skipped for reduced motion.
   const DEPTH = { devices: 1, scenes: 1, me: 1, device: 2, 'scene-edit': 2, 'auto-edit': 2, icons: 2, changelog: 3, activity: 2, backgrounds: 3, history: 2, people: 2, appearance: 2, settings: 2, about: 2, attention: 2, kiosk: 2, account: 2, admin: 2, services: 2, ewelink: 3, tapo: 3, service: 3 };
   let skipAnim = false;
   function animateRoute(from, to, isWide) {
@@ -9412,58 +9411,34 @@ function kClockPicker() {
     render();
   }
 
-  // ---------- Swipe back from the left edge (phones) ----------
-  const BACK = { device: 'devices', 'scene-edit': 'scenes', 'auto-edit': 'scenes', icons: 'me', changelog: 'me', activity: 'me', backgrounds: 'me', history: 'devices' };
-  let edge = null;
-  const standalone = () => window.navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
+  // ---------- No swipe-back from the left edge ----------
+  // Ray asked for right-swipe-back to be prevented everywhere. The app's own
+  // installed-PWA edge gesture is gone; this guard also swallows a rightward
+  // drag that starts in the left-edge zone so the browser/system history-back
+  // swipe gets as little purchase as a web page can give it. Vertical scrolls,
+  // pull-to-refresh, dim drags (vertical on phones), sliders/inputs/dialogs,
+  // horizontal scrollers and the wall-tablet face swipe (kiosk) are untouched.
+  // Honest limit: in a Safari tab iOS may still claim the system edge gesture
+  // before the page sees it; the installed app has no such gesture to fight.
+  const EDGE_GUARD_PX = 24;
+  const edgeGuardBlocks = (x0, dx, dy) => x0 <= EDGE_GUARD_PX && dx > 10 && dx > Math.abs(dy);
+  let edgeGuard = null;
   document.addEventListener('touchstart', (e) => {
-    // In a browser tab the system's own back swipe already does this, so only add it to the installed app.
-    if (!standalone() || wide.matches || S.gate || e.touches.length !== 1 || !shell) return;
+    edgeGuard = null;
+    if (e.touches.length !== 1 || route().view === 'kiosk') return;
     const t = e.touches[0];
-    if (t.clientX > 24 || !BACK[route().view]) return;
-    if (e.target.closest('input, select, textarea, dialog')) return;
-    edge = { x0: t.clientX, y0: t.clientY, dx: 0, t0: Date.now(), active: false };
+    if (t.clientX > EDGE_GUARD_PX) return;
+    if (e.target.closest && e.target.closest('input, select, textarea, dialog, .room-pills, .summaries, .mode-row, .chips')) return;
+    edgeGuard = { x0: t.clientX, y0: t.clientY };
   }, { passive: true });
   document.addEventListener('touchmove', (e) => {
-    if (!edge) return;
-    const t = e.touches[0], dx = t.clientX - edge.x0, dy = t.clientY - edge.y0;
-    if (!edge.active) {
-      if (Math.abs(dy) > 12 && Math.abs(dy) > dx) { edge = null; return; }  // it's a vertical scroll
-      if (dx < 10) return;
-      edge.active = true;
-      shell.main.classList.add('swiping');
-    }
-    edge.dx = Math.max(0, dx);
-    shell.main.style.transform = 'translateX(' + edge.dx + 'px)';
-  }, { passive: true });
-  function endEdge(ev) {
-    if (!edge) return;
-    const e = edge; edge = null;
-    if (!e.active) return;
-    if (ev && ev.type === 'touchcancel') { e.dx = 0; }  // the system took over the gesture: just spring back
-    const fast = e.dx > 40 && (e.dx / Math.max(1, Date.now() - e.t0)) > 0.5;
-    const main = shell.main;
-    main.classList.remove('swiping');
-    if (e.dx > window.innerWidth * 0.33 || fast) {
-      main.style.transition = 'transform .18s ease-out';
-      main.style.transform = 'translateX(100%)';
-      setTimeout(() => {
-        main.style.transition = ''; main.style.transform = '';
-        skipAnim = true;
-        const target = BACK[route().view];
-        if (route().view === 'scene-edit' || route().view === 'auto-edit') S.editor = null;
-        go(target);
-        main.classList.add('enter-back-soft');
-        setTimeout(() => main.classList.remove('enter-back-soft'), 300);
-      }, 170);
-    } else {
-      main.style.transition = 'transform .2s ease-out';
-      main.style.transform = '';
-      setTimeout(() => { main.style.transition = ''; }, 220);
-    }
-  }
-  document.addEventListener('touchend', endEdge);
-  document.addEventListener('touchcancel', endEdge);
+    if (!edgeGuard) return;
+    const t = e.touches[0]; if (!t) return;
+    const dx = t.clientX - edgeGuard.x0, dy = t.clientY - edgeGuard.y0;
+    if (Math.abs(dy) > 12 && Math.abs(dy) >= dx) { edgeGuard = null; return; }  // vertical: scroll / pull-to-refresh / dim
+    if (edgeGuardBlocks(edgeGuard.x0, dx, dy)) e.preventDefault();
+  }, { passive: false });
+  ['touchend', 'touchcancel'].forEach((ev) => document.addEventListener(ev, () => { edgeGuard = null; }, { passive: true }));
 
   // Only fade the top edge of the card list once it has actually scrolled.
   document.addEventListener('scroll', (e) => {
