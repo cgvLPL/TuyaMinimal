@@ -7,6 +7,7 @@ const store = require('../_lib/store');
 const ew = require('../_lib/ewelink');
 const tp = require('../_lib/tapo');
 const services = require('../_lib/services');
+const { cached } = require('../_lib/cache');
 
 function parse(values) {
   if (!values) return {};
@@ -94,13 +95,19 @@ module.exports = handler(['GET'], async (req) => {
     return { deviceId, category, codes, writable: Object.keys(codes).filter((c) => !readOnly.includes(c)), names };
   }
   await access.requireDevice(req.user, deviceId);
-  const r = await call('GET', `/v1.0/devices/${deviceId}/specifications`);
-  const codes = {};
-  for (const f of [...(r.status || []), ...(r.functions || [])]) {
-    codes[f.code] = Object.assign({ type: f.type }, parse(f.values), codes[f.code] || {});
-  }
-  const writable = (r.functions || []).map((f) => f.code);
-  const switchCount = Object.keys(codes).filter((c) => /^switch_(usb)?\d+$/.test(c)).length;
-  const names = switchCount >= 2 ? await channelNames(deviceId) : {};
-  return { deviceId, category: r.category, codes, writable, names };
+  // A device's specification (and its outlet names) barely ever changes, but
+  // the app prefetches one per light/multi-outlet device on open. Cache it on
+  // a warm instance for 6 hours (tenant-scoped by cache.js) so repeat opens
+  // don't spend a Tuya call per device; rename.js drops the entry on rename.
+  return cached('spec:' + deviceId, 6 * 3600 * 1000, async () => {
+    const r = await call('GET', `/v1.0/devices/${deviceId}/specifications`);
+    const codes = {};
+    for (const f of [...(r.status || []), ...(r.functions || [])]) {
+      codes[f.code] = Object.assign({ type: f.type }, parse(f.values), codes[f.code] || {});
+    }
+    const writable = (r.functions || []).map((f) => f.code);
+    const switchCount = Object.keys(codes).filter((c) => /^switch_(usb)?\d+$/.test(c)).length;
+    const names = switchCount >= 2 ? await channelNames(deviceId) : {};
+    return { deviceId, category: r.category, codes, writable, names };
+  });
 });

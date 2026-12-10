@@ -196,6 +196,60 @@ function homeCalls(homeId) {
   };
 }
 
+
+// eWeLink / Tapo / Other Services devices assigned to a home, fetched side by
+// side (2.96.03). Before, each service was awaited in turn after all the Tuya
+// calls, so a slow service delayed the whole home screen. Room placement is
+// applied by the caller once rooms are known; warnings keep their old order
+// (eWeLink, Tapo, then services in registry order) however they finish.
+async function fetchOtherDevices(homeId, settings) {
+  const jobs = [];
+  const ewList = settings && settings.ewelinkHomes && settings.ewelinkHomes[homeId];
+  if (Array.isArray(ewList) && ewList.length) {
+    jobs.push((async () => {
+      try {
+        const assigned = new Set(ewList);
+        const out = [];
+        for (const thing of await ew.getAllThings()) {
+          const m = ew.mapThing(thing);
+          if (assigned.has(m.id)) out.push(m);
+        }
+        return { kind: 'ew', devices: out, overrides: settings.ewelinkRooms || {} };
+      } catch (e) { return { kind: 'ew', devices: [], warning: 'eWeLink: ' + (e.message || 'could not load devices') }; }
+    })());
+  }
+  const tpList = settings && settings.tapoHomes && settings.tapoHomes[homeId];
+  if (Array.isArray(tpList) && tpList.length) {
+    jobs.push((async () => {
+      try {
+        const assigned = new Set(tpList);
+        const out = [];
+        for (const d of await tp.getAllDevices()) {
+          if (d.supported && assigned.has(d.id)) out.push(d);
+        }
+        return { kind: 'tp', devices: out, overrides: settings.tapoRooms || {} };
+      } catch (e) { return { kind: 'tp', devices: [], warning: 'Tapo: ' + (e.message || 'could not load devices') }; }
+    })());
+  }
+  if (settings) {
+    for (const svc of services.SERVICES) {
+      const assignedList = settings[services.homesKey(svc)] && settings[services.homesKey(svc)][homeId];
+      if (!Array.isArray(assignedList) || !assignedList.length) continue;
+      jobs.push((async () => {
+        try {
+          const assigned = new Set(assignedList);
+          const out = [];
+          for (const d of await services.listDevices(svc)) {
+            if (d.supported !== false && assigned.has(d.id)) out.push(Object.assign({}, d, { svc: svc.id }));
+          }
+          return { kind: 'svc', devices: out, overrides: settings[svc.id + 'Rooms'] || {} };
+        } catch (e) { return { kind: 'svc', devices: [], warning: svc.name + ': ' + (e.message || 'could not load devices') }; }
+      })());
+    }
+  }
+  return Promise.all(jobs);
+}
+
 module.exports = handler(['GET'], async (req) => {
   const { uid } = config();
   // "Refresh now" skips the cache, but at most once every 15 seconds per server instance,
@@ -210,6 +264,11 @@ module.exports = handler(['GET'], async (req) => {
     ? store.getJSON('settings', { icons: {} }).then((v) => ({ value: v }), (e) => ({ error: e.message }))
     : Promise.resolve(null);
   const early = wanted && access.homeAllowed(req.user, wanted) ? homeCalls(wanted) : null;
+  // Other-service devices for that same home start now too, as soon as the
+  // saved assignments are read, instead of after every Tuya call (2.96.03).
+  const earlyOther = early
+    ? settingsP.then((st) => (st && st.value ? fetchOtherDevices(wanted, st.value) : []), () => [])
+    : null;
   // Remembered IR remotes let the AC settings be fetched right away, not after two other lookups.
   persistedKeys('p:remotes:').then((list) => {
     for (const [key, remotes] of list) {
@@ -357,59 +416,30 @@ module.exports = handler(['GET'], async (req) => {
     }
   }
 
-  // eWeLink devices assigned to this home (2.93.00): the app merges the linked
-  // eWeLink account's devices into the Tuya home they're assigned to. A failure here
-  // must never break the Tuya devices, so it only adds a warning.
-  let ewDevices = [];
-  if (home && settings && settings.ewelinkHomes && Array.isArray(settings.ewelinkHomes[home.id]) && settings.ewelinkHomes[home.id].length) {
-    try {
-      const assigned = new Set(settings.ewelinkHomes[home.id]);
-      const things = await ew.getAllThings();
-      const roomByName = {};
-      for (const r of rooms) roomByName[r.name.toLowerCase()] = r;
-      const roomOverrides = settings.ewelinkRooms || {};
-      for (const t of things) {
-        const m = ew.mapThing(t);
-        if (!assigned.has(m.id)) continue;
-        // A room chosen in the app (room-move, 2.93.24) wins over the room-name
-        // match; a stale override (room deleted) falls back to the name match.
-        const ov = roomOverrides[m.id] ? rooms.find((r) => String(r.id) === String(roomOverrides[m.id])) : null;
-        const match = ov || (m.room ? roomByName[m.room.toLowerCase()] : null);
-        ewDevices.push(Object.assign(m, { room: match ? match.name : '', roomId: match ? match.id : '' }));
-      }
-    } catch (e) { warnings.push('eWeLink: ' + (e.message || 'could not load devices')); }
-  }
-
-  // Tapo devices assigned to this home (2.95.00), same merge as eWeLink.
-  // Unsupported kinds (cameras, hubs, power strips) never show as tiles.
-  let tpDevices = [];
-  if (home && settings && settings.tapoHomes && Array.isArray(settings.tapoHomes[home.id]) && settings.tapoHomes[home.id].length) {
-    try {
-      const assigned = new Set(settings.tapoHomes[home.id]);
-      const roomOverrides = settings.tapoRooms || {};
-      for (const d of await tp.getAllDevices()) {
-        if (!d.supported || !assigned.has(d.id)) continue;
-        const ov = roomOverrides[d.id] ? rooms.find((r) => String(r.id) === String(roomOverrides[d.id])) : null;
-        tpDevices.push(Object.assign({}, d, { room: ov ? ov.name : '', roomId: ov ? ov.id : '' }));
-      }
-    } catch (e) { warnings.push('Tapo: ' + (e.message || 'could not load devices')); }
-  }
-
-  // Generic Other Services devices assigned to this home (2.96.00).
-  let svcDevices = [];
+  // eWeLink / Tapo / Other Services devices assigned to this home, merged as
+  // tiles (2.93.00 / 2.95.00 / 2.96.00). Fetched in parallel above (started
+  // early when the home was known); a failure only adds a warning, never
+  // breaks the Tuya devices. Unsupported kinds never show as tiles.
+  let ewDevices = [], tpDevices = [], svcDevices = [];
   if (home && settings) {
-    for (const svc of services.SERVICES) {
-      const assignedList = settings[services.homesKey(svc)] && settings[services.homesKey(svc)][home.id];
-      if (!Array.isArray(assignedList) || !assignedList.length) continue;
-      try {
-        const assigned = new Set(assignedList);
-        const roomOverrides = settings[svc.id + 'Rooms'] || {};
-        for (const d of await services.listDevices(svc)) {
-          if (d.supported === false || !assigned.has(d.id)) continue;
-          const ov = roomOverrides[d.id] ? rooms.find((r) => String(r.id) === String(roomOverrides[d.id])) : null;
-          svcDevices.push(Object.assign({}, d, { svc: svc.id, room: ov ? ov.name : (d.room || ''), roomId: ov ? ov.id : '' }));
-        }
-      } catch (e) { warnings.push(svc.name + ': ' + (e.message || 'could not load devices')); }
+    const groups = await (earlyOther && home.id === wanted ? earlyOther : fetchOtherDevices(home.id, settings));
+    const roomByName = {};
+    for (const r of rooms) roomByName[r.name.toLowerCase()] = r;
+    for (const g of groups) {
+      if (g.warning) { warnings.push(g.warning); continue; }
+      for (const d of g.devices) {
+        // A room chosen in the app (room-move) wins; eWeLink also matches its
+        // own room name; a stale override (room deleted) falls back.
+        const ov = g.overrides[d.id] ? rooms.find((r) => String(r.id) === String(g.overrides[d.id])) : null;
+        const match = ov || (g.kind === 'ew' && d.room ? roomByName[d.room.toLowerCase()] : null);
+        const placed = Object.assign({}, d, {
+          room: match ? match.name : (g.kind === 'svc' ? (d.room || '') : ''),
+          roomId: match ? match.id : ''
+        });
+        if (g.kind === 'ew') ewDevices.push(placed);
+        else if (g.kind === 'tp') tpDevices.push(placed);
+        else svcDevices.push(placed);
+      }
     }
   }
 

@@ -5,6 +5,7 @@ const access = require('../_lib/access');
 const activity = require('../_lib/activity');
 const store = require('../_lib/store');
 const services = require('../_lib/services');
+const { forget } = require('../_lib/cache');
 
 module.exports = handler(['POST'], async (req, body) => {
   const deviceId = requireId(body.deviceId, 'device');
@@ -34,6 +35,7 @@ module.exports = handler(['POST'], async (req, body) => {
     return { ok: true, code, name };
   }
   await call('PUT', `/v1.0/devices/${deviceId}/multiple-name`, { identifier: code, name });
+  forget('spec:' + deviceId);  // spec.js caches outlet names; drop the stale copy
   await activity.log(req, { kind: 'edit', homeId: typeof body.homeId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(body.homeId) ? body.homeId : null,
     text: 'renamed an outlet of ' + activity.deviceName(deviceId, body.deviceName) + ' to "' + activity.clean(name, 40) + '"' });
   return { ok: true, code, name };

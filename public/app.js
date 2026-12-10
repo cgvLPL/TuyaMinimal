@@ -4,6 +4,7 @@
 
   // Shown in Me > About > Version, newest first. Add an entry with every release.
   const CHANGELOG = [
+    {"v": "2.96.03", "items": ["Faster first load: the app files are now versioned and cached long-term (updates still arrive by themselves), the offline shell no longer downloads device artwork you may never open, device details load quietly in the background instead of all at once, and eWeLink / Tapo / Other Services devices are fetched alongside Tuya instead of after it, so the home screen settles sooner."]},
     {"v": "2.96.02", "items": ["WiZ lights now have a way in: link WiZ into SmartThings (WiZ app Settings > Integrations > SmartThings shows a one-time code), then link SmartThings here — the WiZ page under Other Services walks through it. One WiZ home per SmartThings account.", "SmartThings sign-in that lasts: link with your own SmartThings OAuth app (guided on the SmartThings page) and tokens refresh themselves, instead of a personal access token that expires after 24 hours. The token field stays as an alternative."]},
     {"v": "2.96.01", "items": ["Fixed pages shifting sideways: the Philips Hue setup note contains a very long link with no spaces, which pushed the whole page wider than the screen. Long links and codes in notes now wrap, form fields always fit the screen, and no page can scroll sideways anymore."]},
     {"v": "2.96.00", "items": ["Other Services grows up: Govee, SwitchBot, LIFX, Shelly, SmartThings, Philips Hue, Meross, Yeelight / Xiaomi, Aqara, Sensibo, tado and Roborock can now link per household under Me > Other Services, alongside eWeLink and Tapo. Their devices show in the home you assign them to and work in scenes and automations. Two honest limits: Roborock vacuums are read-only (state and battery; start/dock stays in the Roborock app), and WiZ cannot link yet — WiZ accounts have no email/password login, only Google/Apple/Facebook."]},
@@ -1524,11 +1525,35 @@
 
   // Lights need their spec to convert brightness into a percentage;
   // multi-outlet devices need it for their custom outlet names.
+  // Prefetching is background work: it waits for an idle moment after first
+  // paint, runs a few at a time (not one request per device all at once
+  // competing with the state/weather loads), and repaints once at the end
+  // instead of after every single spec.
+  let specQueue = [], specActive = 0, specIdleTimer = null;
+  function pumpSpecQueue() {
+    while (specActive < 4 && specQueue.length) {
+      const id = specQueue.shift();
+      if (S.specs[id]) continue;
+      specActive++;
+      loadSpec(id, true).finally(() => { specActive--; pumpSpecQueue(); });
+    }
+  }
   function prefetchLightSpecs() {
     if (!S.data) return;
     for (const d of S.data.devices) {
-      if ((kindOf(d) === 'light' || kindOf(d) === 'multi' || isReadingDevice(d) || hasEnergy(d)) && !S.specs[d.id] && (d.online || d.ew || d.tp)) loadSpec(d.id, true);
+      if ((kindOf(d) === 'light' || kindOf(d) === 'multi' || isReadingDevice(d) || hasEnergy(d)) && !S.specs[d.id] && (d.online || d.ew || d.tp) && !specQueue.includes(d.id)) specQueue.push(d.id);
     }
+    if (!specQueue.length || specIdleTimer) return;
+    const start = () => { specIdleTimer = null; pumpSpecQueue(); };
+    if (window.requestIdleCallback) specIdleTimer = requestIdleCallback(start, { timeout: 3000 });
+    else specIdleTimer = setTimeout(start, 1200);
+  }
+  // Quiet spec loads (prefetch, editors) repaint through one debounce, so a
+  // batch of specs landing together costs one render, not one per device.
+  let specRenderTimer = null;
+  function renderAfterSpec() {
+    clearTimeout(specRenderTimer);
+    specRenderTimer = setTimeout(() => { if (!S.dragging && !S.renaming) render(); }, 250);
   }
   async function loadSpec(id, quiet) {
     if (S.specs[id]) return S.specs[id];
@@ -1545,7 +1570,8 @@
       S.specs[id] = (cur && cur !== 'loading' && cur.names) ? cur : { codes: {}, writable: null, failed: true };
       if (!quiet) toast('Could not load controls: ' + e.message);
     }
-    if (!S.dragging && !S.renaming) render();
+    if (quiet) renderAfterSpec();
+    else if (!S.dragging && !S.renaming) render();
     return S.specs[id];
   }
 
@@ -9461,7 +9487,10 @@ function kClockPicker() {
     };
     setInterval(checkAppVersion, 5 * 60 * 1000);
     setInterval(() => { if (waitingReload) tryReload(); if (pendingUpdate) applyUpdate(); }, 3000);
-    checkAppVersion();
+    // First check waits until the home screen has had a chance to load —
+    // it must not compete with the first state request. An update found a
+    // few seconds later still reloads at a calm moment, as before.
+    setTimeout(checkAppVersion, 8000);
   }
 
   // ---------- Demo backend (sample data, no server needed) ----------
