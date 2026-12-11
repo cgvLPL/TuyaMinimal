@@ -16,8 +16,8 @@
   <!-- The background runs up behind the clock and battery (the page already leaves room for them). -->
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <style>html{background:#F2F2F7}@media(prefers-color-scheme:dark){html{background:#000}}</style>
-  <link rel="preload" href="/app.js?v=2.96.07" as="script">
-  <link rel="stylesheet" href="/app.css?v=2.96.07">
+  <link rel="preload" href="/app.js?v=2.96.08" as="script">
+  <link rel="stylesheet" href="/app.css?v=2.96.08">
   <script>
     try { var bg = localStorage.getItem('bg'); if (bg && bg !== 'system') { document.documentElement.setAttribute('data-bg', bg); var t = JSON.parse(localStorage.getItem('bgTop') || 'null'); if (t && t.bg === bg && /^#[0-9a-f]{6}$/i.test(t.col)) document.documentElement.style.backgroundColor = t.col; } } catch (e) {}
   </script>
@@ -26,6 +26,6 @@
   <div id="app" class="app"></div>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
   <noscript><p style="padding:24px">Home needs JavaScript to run.</p></noscript>
-  <script src="/app.js?v=2.96.07" defer></script>
+  <script src="/app.js?v=2.96.08" defer></script>
 </body>
 </html>

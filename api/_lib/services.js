@@ -159,6 +159,22 @@ function assignedIds(settings, homeId) {
   }
   return out;
 }
+// App-layer switch names (eWeLink/Tapo/Other Services renames, settings.<x>Names)
+// for devices assigned to the given homes only — guests get the names of their
+// granted homes' devices with the state payload, never the host's other homes.
+const NAME_SOURCES = [['ewelinkNames','ewelinkHomes'], ['tapoNames','tapoHomes'],
+  ...SERVICES.map((s) => [s.id + 'Names', homesKey(s)])];
+function namesForHomes(settings, homeIds) {
+  const out = {};
+  if (!settings) return out;
+  for (const [namesKey, homes] of NAME_SOURCES) {
+    const ids = new Set();
+    for (const h of homeIds || []) for (const id of ((settings[homes] || {})[h] || [])) ids.add(String(id));
+    out[namesKey] = {};
+    for (const [id, names] of Object.entries(settings[namesKey] || {})) if (ids.has(id)) out[namesKey][id] = names;
+  }
+  return out;
+}
 function publicMeta(svc) {
   return {
     id: svc.id, name: svc.name, prefix: svc.prefix, note: svc.note || '',
@@ -173,5 +189,5 @@ function publicMeta(svc) {
 module.exports = {
   SERVICES, byId, byPrefix, homesKey, HOMES_KEYS, PREFIXES,
   credsFor, labelFor, isLinked, saveCreds, clearCreds,
-  listDevices, command, runActions, assignedIds, publicMeta
+  listDevices, command, runActions, assignedIds, namesForHomes, publicMeta
 };

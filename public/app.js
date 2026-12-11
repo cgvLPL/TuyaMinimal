@@ -4,6 +4,7 @@
 
   // Shown in Me > About > Version, newest first. Add an entry with every release.
   const CHANGELOG = [
+    {"v": "2.96.08", "items": ["Renamed switches keep their names from the moment the app opens — an eWeLink switch named Luma no longer shows as Switch 2 on boot while device details load in the background. Tapo and Other Services switch names are fixed the same way, online or offline."]},
     {"v": "2.96.07", "items": ["Swiping right from the left edge no longer goes back, anywhere in the app — use the back button or the tab bar instead. Wall tablet face swiping, dimming, sliders and scrolling are unchanged."]},
     {"v": "2.96.06", "items": ["Party mode for lights: open a light and turn on Party mode to flash it to a beat (30–180 BPM, optional colour cycling on colour lights), or use the new Party tile in Scenes to flash several lights together — pick the lights and tempo with the pencil. It runs while the app is open in the foreground, stops by itself after 30 minutes, and puts each light back how it was when it stops."]},
     {"v": "2.96.05", "items": ["SmartThings guidance corrected: since 4 Nov 2026 SmartThings API access needs a paid plan (Developer US$4.99/month in limited countries only; Business usage-based), so creating a free OAuth app is no longer possible and the SmartThings, WiZ and CozyLife pages now say so plainly. A personal access token still tests the link for 24 hours; OAuth fields remain for households with a plan or an existing app."]},
@@ -1169,6 +1170,7 @@
     accountBusy: false,
     room: 'All',
     specs: {},           // deviceId -> { codes, writable } | 'loading'
+    appNames: {},        // deviceId -> { code: saved switch name } from state settings (2.96.08)
     sceneState: {},      // sceneId -> 'running' | 'done'
     partyCfg: (() => { try { return JSON.parse(store.get('partyCfg') || '{}') || {}; } catch (e) { return {}; } })(),  // homeId -> { ids, bpm, colour } Party scene setup
     partyEdit: false,    // Party scene light picker open on the Scenes page
@@ -1379,6 +1381,39 @@
     return json;
   }
 
+  // APP-NAMES-START
+  // Saved switch names for eWeLink/Tapo/Other Services live in settings
+  // (<service>Names) and already ride along with every state payload and the
+  // boot snapshot. Before 2.96.08 the client ignored them and only learned a
+  // name from the deferred, queued background spec prefetch — so on boot
+  // "Luma" painted as "Switch 2" until its spec landed (or all session, if
+  // that one spec request failed: failed specs are never retried).
+  function collectAppNames(settings, keys) {
+    const out = {};
+    if (!settings || typeof settings !== 'object') return null;
+    let seen = false;
+    for (const k of keys) {
+      if (!settings[k] || typeof settings[k] !== 'object') continue;
+      seen = true;
+      for (const [id, names] of Object.entries(settings[k])) {
+        if (names && typeof names === 'object') out[id] = Object.assign({}, out[id], names);
+      }
+    }
+    return seen ? out : null;
+  }
+  function pickChannelName(appNames, spec, id, code) {
+    // The settings copy wins: a spec read before a rename (or served stale)
+    // must never put "Switch 2" back over a known saved name.
+    return (appNames && appNames[id] && appNames[id][code])
+      || (spec && spec !== 'loading' && spec.names && spec.names[code]) || null;
+  }
+  // APP-NAMES-END
+  const APP_NAME_KEYS = ['ewelinkNames', 'tapoNames', ...SVC_LIST.map(([id]) => id + 'Names')];
+  function applyAppNames(settings) {
+    const names = collectAppNames(settings, APP_NAME_KEYS);
+    if (names) S.appNames = names;  // absent settings keep what we know
+  }
+
   // Last-known state, so the app shows your devices instantly on open and then updates them.
   // Not kept when a PIN protects the app (the PIN screen should reveal nothing).
   const SNAP_MAX_AGE = 24 * 3600 * 1000;
@@ -1455,6 +1490,7 @@
       }
       if (S.mode === 'live' && ownTenantId() && ownTenantId() !== 'owner' && S.accountInvites === null) loadAccountStatus();
       S.sync = !!data.sync;
+      applyAppNames(data.settings);
       if (data.settings && data.settings.icons) { S.icons = Object.assign({}, data.settings.icons); saveIcons(); }
       if (data.settings && data.settings.channelIcons) { S.channelIcons = Object.assign({}, data.settings.channelIcons); saveChannelIcons(); }
       if (data.settings && data.settings.order && data.homeId && Array.isArray(data.settings.order[data.homeId])) {
@@ -1574,6 +1610,7 @@
       // A rename saved while this spec was loading sits on a stub in S.specs;
       // this response was read before it, so keep the local names on top.
       if (cur && cur !== 'loading' && cur.names) data.names = Object.assign({}, data.names || {}, cur.names);
+      if (S.appNames[id]) data.names = Object.assign({}, data.names || {}, S.appNames[id]);
       S.specs[id] = data;
     } catch (e) {
       const cur = S.specs[id];
@@ -1738,8 +1775,7 @@
   // The glyph for one switch of a multi-switch device: plugs for strips and USB, a light for wall switches.
   function channelGlyph(d, code) { return (['pc', 'cz'].includes(d.category) || /usb/.test(code)) ? 'plug' : 'light'; }
   function channelName(d, code) {
-    const s = S.specs[d.id];
-    const custom = s && s !== 'loading' && s.names && s.names[code];
+    const custom = pickChannelName(S.appNames, S.specs[d.id], d.id, code);
     if (custom) return custom;
     const m = code.match(/^switch_(usb)?(\d+)$/);
     return m ? (m[1] ? 'USB ' : 'Switch ') + m[2] : code;
@@ -8968,9 +9004,9 @@ function kClockPicker() {
         S.gate = 'login'; S.gateError = 'Your PIN was removed from this device. Enter your password, then set up a new PIN in Me.';
         render(); break;
       case 'demo':
-        S.mode = 'demo'; store.set('mode', 'demo'); S.gate = null; S.data = null; S.specs = {}; refresh(); break;
+        S.mode = 'demo'; store.set('mode', 'demo'); S.gate = null; S.data = null; S.specs = {}; S.appNames = {}; refresh(); break;
       case 'live':
-        S.mode = 'live'; store.set('mode', 'live'); S.data = null; S.specs = {}; S.gateError = '';
+        S.mode = 'live'; store.set('mode', 'live'); S.data = null; S.specs = {}; S.appNames = {}; S.gateError = '';
         if (location.search.includes('demo')) history.replaceState(null, '', location.pathname + location.hash);
         if (S.key) { S.gate = null; refresh(); } else { S.gate = 'login'; render(); }
         break;
@@ -9328,7 +9364,7 @@ function kClockPicker() {
     partyStopAll();
     if (S.mode === 'live') { try { await api('logout', { method: 'POST' }); } catch (e) { /* signing out locally anyway */ } }
     wipeVault(); store.del('appKey'); store.del('snap');
-    S.key = ''; S.me = null; S.ownMe = null; S.users = null; S.data = null; S.specs = {}; S.account = null;
+    S.key = ''; S.me = null; S.ownMe = null; S.users = null; S.data = null; S.specs = {}; S.appNames = {}; S.account = null;
     S.accountInvites = null; S.invitesHost = null; S.homeTenant = ''; S.ownHomes = [];
     clearServiceState();
     S.adminHouseholds = null; S.adminSignupPaused = null; S.adminArmed = null; S.adminError = '';
@@ -9340,7 +9376,7 @@ function kClockPicker() {
 
   function lockApp() {
     partyStopAll();
-    S.data = null; S.specs = {}; S.renaming = null; S.iconPicking = null; S.iconPickingCh = null; S.roomPicking = null;
+    S.data = null; S.specs = {}; S.appNames = {}; S.renaming = null; S.iconPicking = null; S.iconPickingCh = null; S.roomPicking = null;
     S.pinEntry = ''; S.pinError = '';
     if (readVault()) {
       S.key = ''; S.gate = 'pin';
@@ -9560,8 +9596,9 @@ function kClockPicker() {
   async function renameChannel(d, code, name) {
     const spec = S.specs[d.id] && S.specs[d.id] !== 'loading' ? S.specs[d.id] : (S.specs[d.id] = { codes: {}, writable: null, names: {} });
     spec.names = spec.names || {};
-    const before = spec.names[code];
+    const before = pickChannelName(S.appNames, spec, d.id, code) || undefined;
     spec.names[code] = name;
+    S.appNames[d.id] = Object.assign({}, S.appNames[d.id], { [code]: name });
     S.renaming = null;
     render();
     try {
@@ -9574,6 +9611,8 @@ function kClockPicker() {
         if (!t.names) continue;
         if (before === undefined) delete t.names[code]; else t.names[code] = before;
       }
+      if (before === undefined) { if (S.appNames[d.id]) delete S.appNames[d.id][code]; }
+      else S.appNames[d.id] = Object.assign({}, S.appNames[d.id], { [code]: before });
       render();
       toast('Rename failed: ' + e.message);
     }
@@ -9858,7 +9897,7 @@ function kClockPicker() {
       dlq: { total_forward_energy: { scale: 2 }, temp_current: { scale: 0 }, fault: { label: ['short_circuit_alarm', 'surge_alarm', 'overload_alarm', 'leakagecurr_alarm', 'temp_dif_fault', 'fire_alarm', 'high_power_alarm', 'self_test_alarm', 'ov_cr', 'unbalance_alarm', 'ov_vol', 'undervoltage_alarm'] } },
       pc: { cur_power: { scale: 1 }, cur_voltage: { scale: 1 }, cur_current: { scale: 0 } }
     };
-    const names = { dev12: { switch_1: 'Monitor', switch_2: 'Laptop charger' } };
+    const names = { dev12: { switch_1: 'Monitor', switch_2: 'Laptop charger' }, 'ew-1000000001': { switch_2: 'Luma' } };
     const demoIcons = { dev2: 'photocolumn', dev11: 'photodonut', dev8: 'phototable' };
     const demoEwelinkHomes = { h1: ['ew-1000000001'] };  // eWeLink devices assigned to each demo home
     const demoTapoHomes = { h1: ['tp-2000000001', 'tp-2000000002'] };
@@ -9911,7 +9950,7 @@ function kClockPicker() {
         out.scenes.forEach((x) => { x.actions = (x.steps || []).length; });
         out.me = { id: 'owner', name: 'Owner', role: 'admin', owner: true };
         out.sync = true;
-        out.settings = { party: { [homeId]: clone(demoParty[homeId] || { ids: [], bpm: 120, colour: false }) }, icons: Object.assign({}, demoIcons), ewelinkHomes: { [homeId]: (demoEwelinkHomes[homeId] || []).slice() }, tapoHomes: { [homeId]: (demoTapoHomes[homeId] || []).slice() } };
+        out.settings = { party: { [homeId]: clone(demoParty[homeId] || { ids: [], bpm: 120, colour: false }) }, icons: Object.assign({}, demoIcons), ewelinkHomes: { [homeId]: (demoEwelinkHomes[homeId] || []).slice() }, tapoHomes: { [homeId]: (demoTapoHomes[homeId] || []).slice() }, ewelinkNames: { 'ew-1000000001': clone(names['ew-1000000001'] || {}) } };
         for (const [svcId, homes] of Object.entries(demoSvcHomes)) out.settings[svcId + 'Homes'] = { [homeId]: (homes[homeId] || []).slice() };
         out.at = Date.now();
         return out;
@@ -10148,7 +10187,7 @@ function kClockPicker() {
   if (!S.gate && S.mode === 'live') {
     const snap = loadSnapshot();
     if (snap) {
-      S.data = snap; if (snap.me) S.me = snap.me; S.sync = !!snap.sync;
+      S.data = snap; if (snap.me) S.me = snap.me; S.sync = !!snap.sync; applyAppNames(snap.settings);
       const wc = snap.homeId && weatherFromCache(snap.homeId); if (wc) S.weather = wc;  // weather shows instantly too
     }
   }

@@ -828,5 +828,45 @@ async function call(route, method, body, key, query, headers) {
     ok(css.includes('overscroll-behavior-x: none'), 'overscroll-behavior-x none set');
   }
 
+
+  console.log('saved switch names at boot (2.96.08)');
+  {
+    const fs = require('fs'); const path = require('path');
+    const appJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    const m = appJs.match(/\/\/ APP-NAMES-START[\s\S]*?\/\/ APP-NAMES-END/);
+    ok(!!m, 'app-names helpers present');
+    const h = new Function(m[0] + '\n; return { collectAppNames, pickChannelName };')();
+    const keys = ['ewelinkNames', 'tapoNames', 'smartthingsNames'];
+    const settings = { ewelinkNames: { 'ew-1': { switch_2: 'Luma' } },
+      tapoNames: { 'tp-1': { switch_1: 'Kettle' } },
+      smartthingsNames: { 'st-1': { switch_2: 'Desk' } } };
+    const names = h.collectAppNames(settings, keys);
+    ok(h.pickChannelName(names, undefined, 'ew-1', 'switch_2') === 'Luma',
+      'boot with no spec loaded: saved eWeLink name shows, not Switch 2');
+    ok(h.pickChannelName(names, 'loading', 'ew-1', 'switch_2') === 'Luma',
+      'spec still loading (deferred prefetch): saved name shows');
+    ok(h.pickChannelName(names, { codes: {}, failed: true }, 'ew-1', 'switch_2') === 'Luma',
+      'spec failed/offline eWeLink: saved name still shows');
+    ok(h.pickChannelName(names, { names: { switch_2: 'Switch 2' } }, 'ew-1', 'switch_2') === 'Luma',
+      'stale spec never overwrites a known saved name');
+    ok(h.pickChannelName(names, { names: {} }, 'tp-1', 'switch_1') === 'Kettle'
+      && h.pickChannelName(names, null, 'st-1', 'switch_2') === 'Desk',
+      'Tapo + Other Services names fixed on the same path');
+    ok(h.pickChannelName(names, { names: { switch_1: 'Monitor' } }, 'dev12', 'switch_1') === 'Monitor',
+      'Tuya spec names still work when no app-layer name exists');
+    ok(h.collectAppNames(null, keys) === null && h.collectAppNames({}, keys) === null,
+      'absent settings keep known names instead of wiping them');
+    ok(appJs.includes('applyAppNames(snap.settings)') && appJs.includes('applyAppNames(data.settings)'),
+      'names seeded from boot snapshot and every state payload');
+    const services = require('../api/_lib/services');
+    const host = { ewelinkHomes: { h1: ['ew-1'], h2: ['ew-2'] },
+      ewelinkNames: { 'ew-1': { switch_2: 'Luma' }, 'ew-2': { switch_1: 'Secret' } },
+      smartthingsHomes: { h1: ['st-1'] }, smartthingsNames: { 'st-1': { switch_2: 'Desk' } } };
+    const guest = services.namesForHomes(host, ['h1']);
+    ok(guest.ewelinkNames['ew-1'].switch_2 === 'Luma' && !guest.ewelinkNames['ew-2']
+      && guest.smartthingsNames['st-1'].switch_2 === 'Desk',
+      'guest gets saved names for granted homes only');
+  }
+
   console.log('\nAll ' + passed + ' checks passed.');
 })().catch((e) => { console.error('\nFAILED:', e.message); process.exit(1); });

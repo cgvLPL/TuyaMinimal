@@ -456,7 +456,10 @@ module.exports = handler(['GET'], async (req) => {
     settings = Object.assign({}, keep, {
       icons: settings.icons || {}, channelIcons: settings.channelIcons || {},
       ewelinkRooms: settings.ewelinkRooms || {}, tapoRooms: settings.tapoRooms || {},
-      ...Object.fromEntries(services.SERVICES.map((s) => [s.id + 'Rooms', settings[s.id + 'Rooms'] || {}]))
+      ...Object.fromEntries(services.SERVICES.map((s) => [s.id + 'Rooms', settings[s.id + 'Rooms'] || {}])),
+      // Saved switch names for the granted homes' devices (2.96.08), so tiles
+      // paint "Luma" at boot instead of waiting for a background spec load.
+      ...services.namesForHomes(settings, req.user.homes || [])
     });
   }
 

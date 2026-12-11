@@ -41,6 +41,7 @@ module.exports = handler(['GET', 'POST'], async (req, body) => {
         trimmed[k] = {};
         for (const [homeId, v] of Object.entries(settings[k] || {})) if (keep.has(String(homeId))) trimmed[k][homeId] = v;
       }
+      Object.assign(trimmed, services.namesForHomes(settings, Array.from(keep)));
       return trimmed;
     }
     return settings;
