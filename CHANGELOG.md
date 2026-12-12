@@ -2,6 +2,10 @@
 
 Newest first. The same list is in the app under **Me → About → Version**.
 
+## 2.96.09
+
+- One UIX at every regular size: laptop and regular tablet now use the mobile design as the reference — same floating bottom tab pill (centred, capped width), headers, type sizes, tile proportions, room/readings sideways rows, scroll edges and full-screen device control. The separate >=900px layout (left rail, permanent device/automations side panel, larger titles, hidden avatar, full-width Me/Services lists) is retired: `wide` never matches, and a >=700px CSS block scales the mobile layout by columns instead (3 tile columns at tablet width, 4 from 1024px; content max 780/1024/1120px; reading pages like Me and Other Services stay a centred 720px column). The 820px tablet no longer stretches phone tiles to ~294px. Hover lift added for fine pointers. Wall-tablet HomeView (kiosk) untouched; phone layout unchanged.
+
 ## 2.96.08
 
 - eWeLink switch names no longer revert on boot ("Luma" showing as "Switch 2"). Root cause: saved app-layer names (settings.ewelinkNames etc.) were only read by the client from the per-device spec response, and since 2.96.03 spec prefetch is deferred to idle and queued 4-at-a-time behind every Tuya light/multi device (eWeLink devices are appended last in state) — while boot paints instantly from the last-known snapshot with empty specs. If that one spec request failed, the failed stub was never retried, so the generic name stuck all session. The names already rode along in every state payload's settings (and the snapshot); the client just ignored them. Now state/snapshot settings seed S.appNames before first paint, channelName prefers the saved name over any stale spec, spec loads merge saved names on top, renames update both, and guests receive names filtered to their granted homes' devices (state + settings routes). Same shared path fixes Tapo and all Other Services switch renames; works offline because no vendor call is involved.

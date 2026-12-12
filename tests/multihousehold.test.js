@@ -868,5 +868,27 @@ async function call(route, method, body, key, query, headers) {
       'guest gets saved names for granted homes only');
   }
 
+
+  // ---- 2.96.09: one UIX at every regular size ----
+  console.log('unified responsive UIX (2.96.09)');
+  {
+    const fs = require('fs'); const path = require('path');
+    const appJs2 = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    const appCss = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.css'), 'utf8');
+    ok(appJs2.includes("matchMedia('(min-width: 99999px)')"),
+      'no separate wide layout: laptop/tablet render the mobile views');
+    ok(appCss.includes('@media (min-width: 700px)') && appCss.includes('html:not(.kiosk) .rail'),
+      'rail/panel retired at tablet+laptop, kiosk exempt');
+    ok(appCss.includes('width: min(430px, calc(100vw - 28px))'),
+      'floating tab pill centred and capped like mobile');
+    ok(appCss.includes('grid-template-columns: repeat(3, minmax(0, 1fr))')
+      && appCss.includes('grid-template-columns: repeat(4, minmax(0, 1fr))'),
+      'extra width buys tile columns, same proportions');
+    ok(appCss.includes('max-width: 720px; margin-inline: auto'),
+      'reading pages stay a centred column, not stretched');
+    ok(!appCss.includes('html.kiosk .tabbar { display: grid'),
+      'wall-tablet HomeView untouched by the unified block');
+  }
+
   console.log('\nAll ' + passed + ' checks passed.');
 })().catch((e) => { console.error('\nFAILED:', e.message); process.exit(1); });

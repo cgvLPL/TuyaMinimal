@@ -4,6 +4,7 @@
 
   // Shown in Me > About > Version, newest first. Add an entry with every release.
   const CHANGELOG = [
+    {"v": "2.96.09", "items": ["Laptop and tablet now look and work like the phone: the same floating tab bar, headers, tiles and full-screen device controls at every size, with the extra width used for more columns instead of a different sidebar layout. Wall-tablet HomeView is unchanged."]},
     {"v": "2.96.08", "items": ["Renamed switches keep their names from the moment the app opens — an eWeLink switch named Luma no longer shows as Switch 2 on boot while device details load in the background. Tapo and Other Services switch names are fixed the same way, online or offline."]},
     {"v": "2.96.07", "items": ["Swiping right from the left edge no longer goes back, anywhere in the app — use the back button or the tab bar instead. Wall tablet face swiping, dimming, sliders and scrolling are unchanged."]},
     {"v": "2.96.06", "items": ["Party mode for lights: open a light and turn on Party mode to flash it to a beat (30–180 BPM, optional colour cycling on colour lights), or use the new Party tile in Scenes to flash several lights together — pick the lights and tempo with the pencil. It runs while the app is open in the foreground, stops by itself after 30 minutes, and puts each light back how it was when it stops."]},
@@ -1271,7 +1272,12 @@
   function wipeVault() { store.del('pinVault'); store.del('pinFails'); }
   const pinSupported = !!(window.crypto && crypto.subtle && window.isSecureContext);
 
-  const wide = window.matchMedia('(min-width: 900px)');
+  // 2.96.09: one UIX at every regular size — laptop and regular tablet use
+  // the mobile layout (bottom tab pill, full-screen device control, scenes
+  // with automations below), scaled by columns in CSS. There is no separate
+  // wide layout anymore, so nothing is "wide"; the flag stays so the render
+  // paths keep one shape. Wall-tablet HomeView (kiosk) is separate code.
+  const wide = window.matchMedia('(min-width: 99999px)');
 
   // ---------- Helpers ----------
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) =>
@@ -6104,7 +6110,7 @@
   // Scrolling down gives the content more room; any scroll up brings the full tab bar back.
   const tabMin = { last: new WeakMap() };
   document.addEventListener('scroll', (e) => {
-    if (window.innerWidth >= 900) return;
+    if (window.innerWidth >= 700) return; // tab pill shrinks on scroll, phones only
     const t = e.target === document ? document.scrollingElement : e.target;
     if (!t || typeof t.scrollTop !== 'number') return;
     const y = t.scrollTop, prev = tabMin.last.has(t) ? tabMin.last.get(t) : y;
