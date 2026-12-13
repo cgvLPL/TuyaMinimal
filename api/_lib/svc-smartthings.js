@@ -271,9 +271,29 @@ function statusOf(cls, components) {
     const shadeLevel = num(attr(main, 'windowShadeLevel', 'shadeLevel'));
     const shade = attr(main, 'windowShade', 'windowShade');
     const door = attr(main, 'doorControl', 'door') ?? attr(main, 'garageDoorControl', 'door');
-    if (shadeLevel !== null) { st.percent_state = clamp(Math.round(shadeLevel), 0, 100); st.percent_control = st.percent_state; }
-    else if (shade === 'open' || door === 'open') st.percent_state = 100;
-    else if (shade === 'closed' || door === 'closed') st.percent_state = 0;
+    if (shadeLevel !== null) {
+      st.percent_state = clamp(Math.round(shadeLevel), 0, 100); st.percent_control = st.percent_state;
+      if (shade === 'opening' || shade === 'closing') st.cover_state = shade;
+      else if (shade === 'partially open') st.cover_state = shade;
+    } else {
+      // Binary cover (garage/door, or a shade with no level): no position
+      // exists, so expose the open/close control the UI keys its buttons
+      // and quick control off, marked binary so the client hides Stop
+      // (garageDoorControl/doorControl have no stop/pause command) and
+      // snaps drags to open/closed instead of faking a position.
+      // SmartThings enums: door open|closed|opening|closing|unknown;
+      // windowShade adds 'partially open'.
+      const v = door !== undefined ? door : shade;
+      st.cover_binary = true;
+      st.cover_state = ['open', 'closed', 'opening', 'closing', 'partially open'].includes(v) ? v : 'unknown';
+      st.control = (v === 'open' || v === 'opening') ? 'open' : (v === 'closed' || v === 'closing') ? 'close' : 'stop';
+      if (v === 'open') { st.percent_state = 100; st.percent_control = 100; }
+      else if (v === 'closed') { st.percent_state = 0; st.percent_control = 0; }
+      else if (v === 'opening') st.percent_control = 100;
+      else if (v === 'closing') st.percent_control = 0;
+      // partially open / unknown: no honest percent — buttons still show
+      // via `control`, status text comes from cover_state.
+    }
     if (battery !== null) st.battery_percentage = clamp(Math.round(battery), 0, 100);
   } else if (cls.category === 'ms') {
     st.switch_1 = attr(main, 'lock', 'lock') === 'locked'; // true = locked
@@ -384,6 +404,7 @@ async function command(creds, rawId, commands, saveCreds) {
     batch.push({ component, capability, command: cmd, arguments: args || [] });
   const main = cls.mainId;
   const has = (id) => cls.caps.has(id);
+  let stopUnsupported = false;
 
   for (const cmd of commands || []) {
     if (!cmd || typeof cmd.code !== 'string') continue;
@@ -409,13 +430,23 @@ async function command(creds, rawId, commands, saveCreds) {
       if (typeof v.v === 'number' && has('switchLevel')) {
         push(main, 'switchLevel', 'setLevel', [clamp(Math.round(v.v / 10), 0, 100)]);
       }
-    } else if (cls.category === 'cl' && cmd.code === 'percent_control' && typeof v === 'number' && has('windowShadeLevel')) {
-      push(main, 'windowShadeLevel', 'setShadeLevel', [clamp(Math.round(v), 0, 100)]);
+    } else if (cls.category === 'cl' && cmd.code === 'percent_control' && typeof v === 'number') {
+      if (has('windowShadeLevel')) {
+        push(main, 'windowShadeLevel', 'setShadeLevel', [clamp(Math.round(v), 0, 100)]);
+      } else if (has('windowShade') || has('doorControl') || has('garageDoorControl')) {
+        // Binary cover: a dragged position can only mean open or closed.
+        const cap = has('doorControl') ? 'doorControl' : has('garageDoorControl') ? 'garageDoorControl' : 'windowShade';
+        push(main, cap, v >= 50 ? 'open' : 'close');
+      }
     } else if (cls.category === 'cl' && cmd.code === 'control' && typeof v === 'string') {
       if (has('windowShade') && ['open', 'close', 'stop'].includes(v)) {
         push(main, 'windowShade', v === 'stop' ? 'pause' : v);
       } else if ((has('doorControl') || has('garageDoorControl')) && (v === 'open' || v === 'close')) {
         push(main, has('doorControl') ? 'doorControl' : 'garageDoorControl', v);
+      } else if (v === 'stop' && (has('doorControl') || has('garageDoorControl'))) {
+        // No stop/pause exists on doorControl/garageDoorControl — never
+        // send an invalid command; fail honestly if nothing else applied.
+        stopUnsupported = true;
       }
     } else if (cls.category === 'kt' && cmd.code === 'switch' && typeof v === 'boolean') {
       if (has('switch')) push(main, 'switch', v ? 'on' : 'off');
@@ -431,7 +462,9 @@ async function command(creds, rawId, commands, saveCreds) {
     }
     // work_mode alone and anything unknown: ignored.
   }
-  if (!batch.length) throw new TuyaError('Nothing to do for that SmartThings device.', 'bad_request', 400);
+  if (!batch.length) throw new TuyaError(stopUnsupported
+    ? 'This door has no Stop command in SmartThings — use Open or Close.'
+    : 'Nothing to do for that SmartThings device.', 'bad_request', 400);
   const body = await call(c, saveCreds, 'POST', '/v1/devices/' + encodeURIComponent(rawId) + '/commands', { commands: batch });
   const results = Array.isArray(body.results) ? body.results : [];
   if (results.length && results.every((r) => r && r.status === 'FAILED')) {

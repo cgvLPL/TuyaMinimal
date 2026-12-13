@@ -890,5 +890,115 @@ async function call(route, method, body, key, query, headers) {
       'wall-tablet HomeView untouched by the unified block');
   }
 
+
+  // ---- 2.96.10: SmartThings garage doors / binary covers ----
+  console.log('binary covers: garage door buttons (2.96.10)');
+  {
+    // Earlier sections stubbed these modules in the require cache; reload fresh.
+    delete require.cache[require.resolve('../api/_lib/svc-smartthings')];
+    delete require.cache[require.resolve('../api/_lib/svc-shelly')];
+    const st = require('../api/_lib/svc-smartthings');
+    const realFetch = global.fetch;
+    const sent = [];
+    const dev = (id, label, caps) => ({ deviceId: id, label, components: [{ id: 'main', capabilities: caps.map((c) => ({ id: c })) }] });
+    const statuses = {
+      garage1: { garageDoorControl: { door: { value: 'closed' } } },
+      garage2: { garageDoorControl: { door: { value: 'opening' } } },
+      shade1: { windowShade: { windowShade: { value: 'partially open' } } },
+      shade2: { windowShade: { windowShade: { value: 'opening' } }, windowShadeLevel: { shadeLevel: { value: 40 } } },
+      door1: { doorControl: { door: { value: 'unknown' } } }
+    };
+    global.fetch = async (url, opts) => {
+      const u = new URL(url);
+      if (u.pathname === '/v1/devices') return { ok: true, status: 200, json: async () => ({ items: [
+        dev('garage1', 'Garage door', ['garageDoorControl']),
+        dev('garage2', 'Garage two', ['garageDoorControl']),
+        dev('shade1', 'Shade', ['windowShade']),
+        dev('shade2', 'Level shade', ['windowShade', 'windowShadeLevel']),
+        dev('door1', 'Door', ['doorControl'])
+      ] }) };
+      const m = u.pathname.match(/^\/v1\/devices\/([^/]+)\/(status|commands)$/);
+      if (m && m[2] === 'status') return { ok: true, status: 200, json: async () => ({ components: { main: statuses[m[1]] } }) };
+      if (m && m[2] === 'commands') { sent.push({ id: m[1], body: JSON.parse(opts.body) }); return { ok: true, status: 200, json: async () => ({ results: [{ status: 'ACCEPTED' }] }) }; }
+      throw new Error('unexpected fetch ' + url);
+    };
+    try {
+      const creds = { token: 'pat-garage-test' };
+      const devs = await st.listDevices(creds, async () => {});
+      const byId = Object.fromEntries(devs.map((d) => [d.id, d]));
+      const g = byId['st-garage1'].status;
+      ok(g.cover_binary === true && g.control === 'close' && g.percent_control === 0 && g.percent_state === 0 && g.cover_state === 'closed',
+        'garage closed: binary + control + percent exposed (buttons/quick control key off these)');
+      const g2 = byId['st-garage2'].status;
+      ok(g2.cover_state === 'opening' && g2.control === 'open' && g2.percent_control === 100 && !('percent_state' in g2),
+        'garage opening: target + moving state, no faked current position');
+      const sh = byId['st-shade1'].status;
+      ok(sh.cover_binary === true && sh.cover_state === 'partially open' && 'control' in sh && !('percent_control' in sh),
+        'shade partially open: buttons via control, no faked percent');
+      const sh2 = byId['st-shade2'].status;
+      ok(!sh2.cover_binary && sh2.percent_state === 40 && sh2.percent_control === 40 && sh2.cover_state === 'opening',
+        'shade with level: real position kept, not binary');
+      ok(byId['st-door1'].status.cover_state === 'unknown' && 'control' in byId['st-door1'].status,
+        'door unknown: still controllable');
+      await st.command(creds, 'garage1', [{ code: 'control', value: 'open' }], async () => {});
+      ok(sent.at(-1).body.commands[0].capability === 'garageDoorControl' && sent.at(-1).body.commands[0].command === 'open',
+        'garage Open button -> garageDoorControl open');
+      await st.command(creds, 'garage1', [{ code: 'percent_control', value: 80 }], async () => {});
+      ok(sent.at(-1).body.commands[0].command === 'open', 'garage drag past halfway -> open');
+      await st.command(creds, 'garage1', [{ code: 'percent_control', value: 20 }], async () => {});
+      ok(sent.at(-1).body.commands[0].command === 'close', 'garage drag below halfway -> close');
+      let stopErr = null;
+      try { await st.command(creds, 'garage1', [{ code: 'control', value: 'stop' }], async () => {}); } catch (e) { stopErr = e; }
+      ok(stopErr && /no Stop command/.test(stopErr.message) && sent.length === 3,
+        'garage Stop: refused honestly, no invalid command sent');
+      await st.command(creds, 'shade1', [{ code: 'control', value: 'stop' }], async () => {});
+      ok(sent.at(-1).body.commands[0].capability === 'windowShade' && sent.at(-1).body.commands[0].command === 'pause',
+        'shade Stop -> windowShade pause');
+      await st.command(creds, 'shade2', [{ code: 'percent_control', value: 65 }], async () => {});
+      ok(sent.at(-1).body.commands[0].capability === 'windowShadeLevel' && sent.at(-1).body.commands[0].command === 'setShadeLevel'
+        && sent.at(-1).body.commands[0].arguments[0] === 65, 'level shade drag -> setShadeLevel');
+    } finally { global.fetch = realFetch; }
+
+    // Shelly uncalibrated cover: same binary gap, same fix.
+    const shelly = require('../api/_lib/svc-shelly');
+    const shellySent = [];
+    global.fetch = async (url, opts) => {
+      const u = new URL(url);
+      if (u.pathname === '/device/all_status') return { ok: true, status: 200, text: async () => JSON.stringify({ isok: true, data: {
+        devices_status: { shcover1: { online: true, device_status: { 'cover:0': { state: 'closed' } } } },
+        devices: { shcover1: { name: 'Shelly shutter', type: 'SNSW-102P16EU' } } } }) };
+      shellySent.push({ path: u.pathname, body: JSON.parse(opts.body) });
+      return { ok: true, status: 200, text: async () => JSON.stringify({ isok: true }) };
+    };
+    try {
+      const creds = { authKey: 'testkey', server: 'shelly-1-eu.shelly.cloud' };
+      const devs = await shelly.listDevices(creds);
+      ok(devs[0].status.cover_binary === true && devs[0].status.control === 'close' && devs[0].status.percent_control === 0,
+        'shelly state-only cover: binary + control exposed');
+      await shelly.command(creds, 'shcover1', [{ code: 'percent_control', value: 90 }]);
+      ok(shellySent.at(-1).body.position === 'open', 'shelly binary drag -> open, not a position');
+    } finally { global.fetch = realFetch; }
+
+    const fs = require('fs'); const path = require('path');
+    const appJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    ok(appJs.includes("v !== 'stop' || ('control' in d.status && !coverBinary(d))"),
+      'client hides Stop on binary covers');
+    ok(appJs.includes("coverBinary(d) ? [['Open', 'open'], ['Close', 'close']]"),
+      'scene editor drops Stop chip for binary covers');
+    ok(appJs.includes('const v = coverBinary(x) ? (pct >= 50 ? 100 : 0) : pct'),
+      'client drag snaps binary covers to open/closed');
+    const iconKeys = ['blackdesk', 'whitecolumn', 'orangedonut', 'bluetable', 'whiteac', 'paperlantern', 'orangestar'];
+    const iconNames = ['Black desk lamp', 'White column lamp', 'Orange donut lamp', 'Blue table lamp', 'White air conditioner', 'Paper lantern lamp', 'Orange star lamp'];
+    ok(iconKeys.every((k, i) => appJs.includes(k + ':') && appJs.includes("['" + k + "', '" + iconNames[i] + "']") && /^[a-z]{1,16}$/.test(k)),
+      'seven Apple Home-style device icons registered with picker labels (sync-safe keys)');
+    ok(iconKeys.every((k) => {
+      const pf = appJs.slice(appJs.indexOf('const PF = {'));
+      const line = pf.split('\n').find((l) => l.trim().startsWith(k + ':')) || '';
+      const pLine = appJs.split('\n').find((l) => l.trim().startsWith(k + ':')) || '';
+      return line.includes('{ b:') && !/#[0-9a-fA-F]{3,8}/.test(line) && !/#[0-9a-fA-F]{3,8}/.test(pLine);
+    }), 'seven icons are single-colour filled glyphs (PF body, no product colours)');
+
+  }
+
   console.log('\nAll ' + passed + ' checks passed.');
 })().catch((e) => { console.error('\nFAILED:', e.message); process.exit(1); });

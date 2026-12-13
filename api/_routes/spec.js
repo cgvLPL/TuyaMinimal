@@ -91,7 +91,7 @@ module.exports = handler(['GET'], async (req) => {
         }
       }
     } catch (e) { /* names still work without codes */ }
-    const readOnly = ['cur_power', 'va_temperature', 'va_humidity', 'battery_percentage', 'percent_state', 'temp_current', 'doorcontact_state', 'pir'];
+    const readOnly = ['cur_power', 'va_temperature', 'va_humidity', 'battery_percentage', 'percent_state', 'temp_current', 'doorcontact_state', 'pir', 'cover_binary', 'cover_state'];
     return { deviceId, category, codes, writable: Object.keys(codes).filter((c) => !readOnly.includes(c)), names };
   }
   await access.requireDevice(req.user, deviceId);

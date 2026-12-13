@@ -112,8 +112,17 @@ function mapStatus(s) {
     const st = {};
     // Shelly position: 100 = fully open, same as Tuya percent.
     if (pos !== null && pos >= 0 && pos <= 100) { st.percent_state = Math.round(pos); st.percent_control = st.percent_state; }
-    else if (c.state === 'open') st.percent_state = 100;
-    else if (c.state === 'close' || c.state === 'closed') st.percent_state = 0;
+    else if (c.state === 'open' || c.state === 'close' || c.state === 'closed' || c.state === 'opening' || c.state === 'closing') {
+      // Uncalibrated cover: state only, no position. Mark binary like
+      // SmartThings doors so buttons/quick control appear and drags snap.
+      const open = c.state === 'open' || c.state === 'opening';
+      st.cover_binary = true;
+      st.cover_state = c.state === 'close' ? 'closed' : c.state;
+      st.control = open ? 'open' : 'close';
+      st.percent_control = open ? 100 : 0;
+      if (c.state === 'open') st.percent_state = 100;
+      if (c.state === 'close' || c.state === 'closed') st.percent_state = 0;
+    }
     const watts = num(c.apower) ?? num(c.power);
     if (watts !== null) st.cur_power = Math.round(watts * 10);
     return { kind: 'cover', category: 'cl', supported: true, status: st, control: 'cover' };
@@ -298,8 +307,10 @@ async function command(creds, rawId, commands) {
       await call(c, '/v2/devices/api/set/light' + auth, { json: body });
       applied++;
     } else if (dev.control === 'cover' && cmd.code === 'percent_control' && typeof v === 'number') {
+      // Binary (uncalibrated) covers take open/close, not a position.
+      const position = dev.status && dev.status.cover_binary ? (v >= 50 ? 'open' : 'close') : clamp(Math.round(v), 0, 100);
       await call(c, '/v2/devices/api/set/cover' + auth, {
-        json: { id: String(rawId), channel: 0, position: clamp(Math.round(v), 0, 100) }
+        json: { id: String(rawId), channel: 0, position }
       });
       applied++;
     } else if (dev.control === 'cover' && cmd.code === 'control' && ['open', 'close', 'stop'].includes(v)) {

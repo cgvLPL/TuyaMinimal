@@ -4,6 +4,7 @@
 
   // Shown in Me > About > Version, newest first. Add an entry with every release.
   const CHANGELOG = [
+    {"v": "2.96.10", "items": ["SmartThings garage doors and other binary covers now get working Open/Close buttons and long-press control (they showed Closed/Open with no controls before). Dragging snaps to Open or Closed — there is no position or Stop on a garage door, so neither is faked. Shades with a level keep position + Stop (pause).", "Seven new Apple Home-style device icons in Me > Device icons: Black desk lamp, White column lamp, Orange donut lamp, Blue table lamp, White air conditioner, Paper lantern lamp and Orange star lamp — alongside the existing photos of the same devices."]},
     {"v": "2.96.09", "items": ["Laptop and tablet now look and work like the phone: the same floating tab bar, headers, tiles and full-screen device controls at every size, with the extra width used for more columns instead of a different sidebar layout. Wall-tablet HomeView is unchanged."]},
     {"v": "2.96.08", "items": ["Renamed switches keep their names from the moment the app opens — an eWeLink switch named Luma no longer shows as Switch 2 on boot while device details load in the background. Tapo and Other Services switch names are fixed the same way, online or offline."]},
     {"v": "2.96.07", "items": ["Swiping right from the left edge no longer goes back, anywhere in the app — use the back button or the tab bar instead. Wall tablet face swiping, dimming, sliders and scrolling are unchanged."]},
@@ -3049,6 +3050,16 @@
     snow: '<path fill="currentColor" stroke="none" d="M7 19h10a4.5 4.5 0 0 0 .6-9 6 6 0 0 0-11.5 1.8A3.6 3.6 0 0 0 7 19z"/><circle cx="8" cy="21" r="1.2" fill="currentColor" stroke="none"/><circle cx="12" cy="22" r="1.2" fill="currentColor" stroke="none"/><circle cx="16" cy="21" r="1.2" fill="currentColor" stroke="none"/>',
     storm: '<path fill="currentColor" stroke="none" d="M7 19h10a4.5 4.5 0 0 0 .6-9 6 6 0 0 0-11.5 1.8A3.6 3.6 0 0 0 7 19z"/><path fill="currentColor" stroke="none" d="M13.4 14.5L9.8 19.8h2.8L10.8 24l4.2-5.8h-2.8l1.4-3.7z"/>',
     wifioff: '<path d="M2 2l20 20M8.5 16.4a5 5 0 0 1 7 0M5 12.9a10 10 0 0 1 5.2-2.7M19 12.9a10 10 0 0 0-2.3-1.6M2 9.3a15 15 0 0 1 4.3-2.6M22 9.3a15 15 0 0 0-11-3.8M12 20h.01"/>',
+    // Ray's seven devices as Apple Home-style glyphs (2.96.10): single-colour
+    // silhouettes (filled via PF below, details cut out), recognisable by shape
+    // alone — the circle carries the kind colour, like every other device icon.
+    blackdesk: '<path d="M3 21h11M7 20L5.5 10.5 12.5 4"/><circle cx="5.5" cy="10.5" r="1.3"/><path d="M11.5 2.5l8 3.2-2.8 5.6-7.4-3.2z"/>',
+    whitecolumn: '<rect x="9" y="2" width="6" height="15" rx="3"/><path d="M10.5 17v3M13.5 17v3"/><ellipse cx="12" cy="21" rx="3.6" ry="1.2"/>',
+    orangedonut: '<path fill-rule="evenodd" d="M12 4.5a9.5 7.5 0 1 0 0 15 9.5 7.5 0 1 0 0-15zm0 5a4 2.5 0 1 1 0 5 4 2.5 0 1 1 0-5z"/>',
+    bluetable: '<path d="M4.5 10a7.5 6 0 0 1 15 0zM12 10v9"/><ellipse cx="12" cy="20.8" rx="4.8" ry="1.4"/>',
+    whiteac: '<rect x="2" y="5" width="20" height="10" rx="2.5"/><path d="M5 11.5h14M5 13.8h14M7 18c1.2 1.4 2.8 2 5 2s3.8-.6 5-2"/>',
+    paperlantern: '<rect x="7" y="2.5" width="10" height="13" rx="2"/><path d="M7 6.2h10M7 9.5h10M7 12.8h10M8.5 15.5V20M15.5 15.5V20"/><ellipse cx="12" cy="20.8" rx="4.8" ry="1.3"/>',
+    orangestar: '<path d="M12.4 2.4l1.8 3.9 4.4-1-1.2 4.3 3.6 3-4.5 1.5-.8 5.2H6.6L5.4 14.9 2.8 11.6l3.8-2.5-.5-4.7 4 1.7z"/><path d="M9.8 10.8v.01M14.4 10.8v.01M9.8 13.8c.8 1.4 3.6 1.5 4.6.1"/>',
     desklamp: '<path d="M4 21h10"/><path d="M9 21l-2-7 6-5"/><path d="M12.5 6.5l3.5-3 5 5-3.5 3z"/><circle cx="7" cy="14" r="1"/>',
     column: '<rect x="8" y="2" width="8" height="15" rx="1.5"/><path d="M8 6h8M8 10h8M8 14h8M9.5 17l-1 4M14.5 17l1 4M8 21h8"/>',
     starlight: '<path d="M12 3l2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1-4.4-4.3 6.1-.9z"/>',
@@ -3114,6 +3125,8 @@
   const icon = (name, size) => '<svg width="' + (size || 22) + '" height="' + (size || 22) + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + P[name] + '</svg>';
   const ICON_CHOICES = [
     ['light', 'Bulb'], ['lamp', 'Floor lamp'], ['column', 'Column lamp'], ['desklamp', 'Desk lamp'], ['tablelamp', 'Table lamp'],
+    ['blackdesk', 'Black desk lamp'], ['whitecolumn', 'White column lamp'], ['orangedonut', 'Orange donut lamp'], ['bluetable', 'Blue table lamp'],
+    ['whiteac', 'White air conditioner'], ['paperlantern', 'Paper lantern lamp'], ['orangestar', 'Orange star lamp'],
     ['ceiling', 'Ceiling light'], ['pendant', 'Pendant'], ['walllight', 'Wall light'], ['spotlight', 'Spotlight'], ['ring', 'Ring lamp'],
     ['strip', 'Light strip'], ['fairy', 'Fairy lights'], ['lantern', 'Lantern'], ['starlight', 'Star light'], ['nightlight', 'Night light'], ['tree', 'Christmas tree'], ['plug', 'Plug'], ['multi', 'Power strip'], ['breaker', 'Circuit breaker'], ['air', 'Air monitor'], ['switch', 'Wall switch'],
     ['fan', 'Fan'], ['climate', 'Air conditioner'], ['heater', 'Heater'], ['thermo', 'Thermometer'],
@@ -3171,6 +3184,13 @@
   // Solid shapes instead of outlines. Most icons simply fill; the ones with inner details get them cut out
   // (b: filled body, c: details cut out of it, s: parts that stay as lines).
   const PF = {
+    blackdesk: { b: '<path d="M11.5 2.5l8 3.2-2.8 5.6-7.4-3.2z"/><rect x="2.5" y="19.8" width="11" height="2.2" rx="1.1"/>', c: '<path d="M10.6 8.9l5.2 2.3"/>', s: '<path d="M7 20L5.5 10.5 12.5 4" stroke-width="2.1"/><circle cx="5.5" cy="10.5" r="1.5" fill="currentColor" stroke="none"/>' },
+    whitecolumn: { b: '<rect x="9" y="2" width="6" height="15" rx="3"/>', s: '<path d="M10.5 17v3M13.5 17v3"/><ellipse cx="12" cy="21" rx="3.6" ry="1.2"/>' },
+    orangedonut: { b: '<path fill-rule="evenodd" d="M12 4.5a9.5 7.5 0 1 0 0 15 9.5 7.5 0 1 0 0-15zm0 5a4 2.5 0 1 1 0 5 4 2.5 0 1 1 0-5z"/>' },
+    bluetable: { b: '<path d="M4.5 10a7.5 6 0 0 1 15 0z"/><rect x="10.9" y="10" width="2.2" height="9" rx="1"/><ellipse cx="12" cy="20.8" rx="4.8" ry="1.4"/>', c: '<path d="M4.5 10h15"/>' },
+    whiteac: { b: '<rect x="2" y="5" width="20" height="10" rx="2.5"/>', c: '<path d="M5 11.5h14M5 13.8h14"/>', s: '<path d="M7 18c1.2 1.4 2.8 2 5 2s3.8-.6 5-2"/>' },
+    paperlantern: { b: '<rect x="7" y="2.5" width="10" height="13" rx="2"/>', c: '<path d="M7 6.2h10M7 9.5h10M7 12.8h10"/>', s: '<path d="M8.5 15.5V20M15.5 15.5V20M15.5 15.5L10 19.5"/><ellipse cx="12" cy="20.8" rx="4.8" ry="1.3"/>' },
+    orangestar: { b: '<path d="M12.4 2.4l1.8 3.9 4.4-1-1.2 4.3 3.6 3-4.5 1.5-.8 5.2H6.6L5.4 14.9 2.8 11.6l3.8-2.5-.5-4.7 4 1.7z"/>', c: '<path d="M9.8 10.8v.01M14.4 10.8v.01M9.8 13.8c.8 1.4 3.6 1.5 4.6.1"/>' },
     column: { b: '<rect x="8" y="2" width="8" height="15" rx="1.5"/>', c: '<path d="M8 6h8M8 10h8M8 14h8"/>', s: '<path d="M9.5 17l-1 4M14.5 17l1 4M8 21h8"/>' },
     multi: { b: '<rect x="2" y="8" width="20" height="8" rx="3"/>', c: '<path d="M7 11v2M12 11v2M17 11v2"/>' },
     breaker: { b: '<rect x="6" y="2.5" width="12" height="19" rx="2.5"/>', c: '<rect x="9.5" y="7" width="5" height="9" rx="1.2"/>', s: '' },
@@ -3233,6 +3253,7 @@
   const HUES = {
     light: 'yellow', lamp: 'yellow', column: 'yellow', desklamp: 'yellow', tablelamp: 'yellow', ceiling: 'yellow', pendant: 'yellow', walllight: 'yellow',
     spotlight: 'yellow', ring: 'yellow', strip: 'yellow', fairy: 'yellow', lantern: 'yellow', starlight: 'yellow', nightlight: 'yellow', tree: 'yellow',
+    blackdesk: 'yellow', whitecolumn: 'yellow', orangedonut: 'yellow', bluetable: 'yellow', paperlantern: 'yellow', orangestar: 'yellow', whiteac: 'blue',
     plug: 'amber', breaker: 'amber', air: 'teal', multi: 'amber', switch: 'amber', appliance: 'amber', coffee: 'amber', washer: 'amber', fridge: 'amber', boiler: 'amber', robovac: 'amber', petbowl: 'amber',
     fan: 'blue', climate: 'blue', purifier: 'blue', humidifier: 'blue', thermo: 'blue', cover: 'blue',
     heater: 'orange',
@@ -3302,12 +3323,15 @@
     return null;
   }
   // The brightness / position pill: what it shows, and what a drag or a tap sends.
+  const coverBinary = (d) => !!(d && d.status && d.status.cover_binary);
   function qcSliderFor(d) {
     if (qcKind(d) === 'cover') return {
       pct: (x) => clamp(Number(x.status.percent_control ?? x.status.percent_state) || 0, 0, 100),
       on: (pct) => pct > 0,
-      text: (pct) => (pct >= 100 ? 'Open' : pct > 0 ? pct + '% open' : 'Closed'),
-      commit: (x, pct) => { qcHold(pct); send(x, [{ code: 'percent_control', value: pct }], { percent_control: pct }); coverGo(x, pct, 'pos'); },
+      // Binary covers (garage doors) have no position: a drag past halfway
+      // means Open, below it Closed — never a faked intermediate percent.
+      text: (pct) => coverBinary(d) ? (pct >= 50 ? 'Open' : 'Closed') : (pct >= 100 ? 'Open' : pct > 0 ? pct + '% open' : 'Closed'),
+      commit: (x, pct) => { const v = coverBinary(x) ? (pct >= 50 ? 100 : 0) : pct; qcHold(v); send(x, [{ code: 'percent_control', value: v }], { percent_control: v, control: v ? 'open' : 'close' }); coverGo(x, v, 'pos'); },
       tap: (x, pct) => coverCmd(x, pct > 0 ? 'close' : 'open'),
       label: 'position'
     };
@@ -3353,9 +3377,12 @@
     const st = d.status, p = st.percent_state ?? st.percent_control;
     const mv = coverMotion(d);
     if (mv) return (mv.opening ? 'Opening' : 'Closing') + (mv.target != null && mv.target > 0 && mv.target < 100 ? ' to ' + mv.target + '%' : '') + '…';
+    if (st.cover_state === 'opening' || st.cover_state === 'closing') return st.cover_state === 'opening' ? 'Opening…' : 'Closing…';
+    if (st.cover_state === 'partially open') return 'Partially open';
     return typeof p === 'number' ? (p >= 100 ? 'Open' : p <= 0 ? 'Closed' : p + '% open') : 'Ready';
   }
   function coverCmd(d, ctl) {
+    if (ctl === 'stop' && coverBinary(d)) return;   // no Stop on a binary cover — never send it
     const target = ctl === 'open' ? 100 : ctl === 'close' ? 0 : null;
     if ('control' in d.status) send(d, [{ code: 'control', value: ctl }], Object.assign({ control: ctl }, target != null && 'percent_control' in d.status ? { percent_control: target } : {}));
     else if (target != null) send(d, [{ code: 'percent_control', value: target }], { percent_control: target });
@@ -3370,8 +3397,9 @@
   };
   function coverButtons(d, sfx) {
     const mv = coverMotion(d), p = Number(d.status.percent_state ?? d.status.percent_control);
-    return [['open', 'Open'], ['stop', 'Stop'], ['close', 'Close']].filter(([v]) => v !== 'stop' || 'control' in d.status).map(([v, n]) =>
-      '<button class="cov-btn cov-' + v + ((v === 'open' && mv && mv.opening) || (v === 'close' && mv && !mv.opening) ? ' going' : '') + '" data-act="cover" data-id="' + esc(d.id) + '" data-val="' + v + '" data-key="cov-' + v + sfx + '"' +
+    const reported = d.status.cover_state;
+    return [['open', 'Open'], ['stop', 'Stop'], ['close', 'Close']].filter(([v]) => v !== 'stop' || ('control' in d.status && !coverBinary(d))).map(([v, n]) =>
+      '<button class="cov-btn cov-' + v + (((v === 'open' && mv && mv.opening) || (v === 'close' && mv && !mv.opening) || (v === 'open' && reported === 'opening') || (v === 'close' && reported === 'closing')) ? ' going' : '') + '" data-act="cover" data-id="' + esc(d.id) + '" data-val="' + v + '" data-key="cov-' + v + sfx + '"' +
       ' aria-label="' + n + '"' + (d.online ? '' : ' disabled') + ((v === 'open' && p >= 100 && !mv) || (v === 'close' && p <= 0 && !mv) ? ' aria-disabled="true"' : '') + '>' +
       '<svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">' + COVER_SVG[v] + '</svg><span>' + n + '</span></button>').join('');
   }
@@ -4742,7 +4770,7 @@
         '<div class="icon-grid" role="radiogroup" aria-label="Icon for ' + esc(who) + '">' +
         ICON_CHOICES.map(([k, name]) =>
           '<button class="icon-choice" role="radio" aria-checked="' + (k === current) + '" data-act="' + setAct + '" data-id="' + esc(d.id) + '"' + codeAttr + ' data-icon="' + k + '" data-key="icon-' + k + sfx + '">' +
-          icon(k, 22) + '<span>' + name + '</span></button>').join('') +
+          glyph(k, 22) + '<span>' + name + '</span></button>').join('') +
         '</div>' +
         '<div class="icon-actions">' +
         (custom ? '<button class="chip soft" data-act="' + resetAct + '" data-id="' + esc(d.id) + '"' + codeAttr + ' data-key="icon-reset' + sfx + '">Use default</button>' : '') +
@@ -5105,8 +5133,12 @@
       hero += acPage(d, sfx);
     } else if (k === 'cover') {
       const p = st.percent_control ?? st.percent_state;
-      hero += '<div class="stack-center"><span class="big" data-live="cover-' + esc(d.id) + '">' + (typeof p === 'number' ? p + '%' : '–') + '</span><span class="big-label">' + esc(coverMotion(d) ? coverStatus(d) : 'Open') + '</span></div>';
-      if ('percent_control' in st) hero += rangeControl('cover-' + d.id + sfx, 'Position', p || 0, 0, 100, 'Closed', 'Open', 'coverpos', d.id);
+      if (coverBinary(d)) {
+        hero += '<div class="stack-center"><span class="big mid" data-live="cover-' + esc(d.id) + '">' + esc(coverStatus(d)) + '</span></div>';
+      } else {
+        hero += '<div class="stack-center"><span class="big" data-live="cover-' + esc(d.id) + '">' + (typeof p === 'number' ? p + '%' : '–') + '</span><span class="big-label">' + esc(coverMotion(d) ? coverStatus(d) : 'Open') + '</span></div>';
+        if ('percent_control' in st) hero += rangeControl('cover-' + d.id + sfx, 'Position', p || 0, 0, 100, 'Closed', 'Open', 'coverpos', d.id);
+      }
       if ('control' in st || 'percent_control' in st) {
         hero += '<div class="cov-row" role="group" aria-label="Move">' + coverButtons(d, sfx) + '</div>';
       }
@@ -5565,7 +5597,7 @@
       return html;
     }
     if (k === 'cover') {
-      if ('control' in d.status) return seChips(i, 'control', [['Open', 'open'], ['Stop', 'stop'], ['Close', 'close']], p.control);
+      if ('control' in d.status) return seChips(i, 'control', coverBinary(d) ? [['Open', 'open'], ['Close', 'close']] : [['Open', 'open'], ['Stop', 'stop'], ['Close', 'close']], p.control);
       return seRange(i, 'percent_control', clamp(Number(p.percent_control ?? 100), 1, 100), 'Closed', 'Open', 'Position');
     }
     if (pc) html += seChips(i, pc, OnOff, p[pc]);
@@ -9839,6 +9871,7 @@ function kClockPicker() {
         { id: 'dev13', name: 'Bedroom sensor', category: 'wsdcg', product: 'Temperature and humidity sensor', online: true, room: 'Bedroom', status: { va_temperature: 198, va_humidity: 55, battery_percentage: 15 } },
         { id: 'dev3', name: 'Air conditioner', category: 'kt', product: 'AC controller', online: true, room: 'Bedroom', status: { switch: true, temp_set: 24, temp_current: 26, mode: 'cold' } },
         { id: 'dev7', name: 'Bedroom curtains', category: 'cl', product: 'Curtain motor', online: true, room: 'Bedroom', status: { control: 'stop', percent_control: 60, percent_state: 60 } },
+        { id: 'st-garage1', name: 'Garage door', category: 'cl', product: 'SmartThings garage door', online: true, room: 'Hallway', status: { control: 'close', percent_control: 0, percent_state: 0, cover_binary: true, cover_state: 'closed' }, svc: 'smartthings', kind: 'cover', supported: true },
         { id: 'dev8', name: 'Bedside lamp', category: 'dj', product: 'Smart bulb', online: true, room: 'Bedroom', status: { switch_led: false, work_mode: 'white', bright_value_v2: 300, temp_value_v2: 0 } },
         { id: 'dev11', name: 'Donut Lamp', category: 'kg', product: '2-gang switch', online: true, room: 'Living room', status: { switch_1: true, switch_2: false } },
         { id: 'dev12', name: 'Desk power strip', category: 'pc', product: 'Power strip with USB', online: true, room: 'Bedroom', status: { switch_1: true, switch_2: true, switch_3: false, switch_usb1: true, cur_power: 865, cur_voltage: 2298, cur_current: 380, add_ele: 0 } },
@@ -9904,10 +9937,10 @@ function kClockPicker() {
       pc: { cur_power: { scale: 1 }, cur_voltage: { scale: 1 }, cur_current: { scale: 0 } }
     };
     const names = { dev12: { switch_1: 'Monitor', switch_2: 'Laptop charger' }, 'ew-1000000001': { switch_2: 'Luma' } };
-    const demoIcons = { dev2: 'photocolumn', dev11: 'photodonut', dev8: 'phototable' };
+    const demoIcons = { dev2: 'photocolumn', dev11: 'photodonut', dev8: 'phototable', 'st-garage1': 'garage' };
     const demoEwelinkHomes = { h1: ['ew-1000000001'] };  // eWeLink devices assigned to each demo home
     const demoTapoHomes = { h1: ['tp-2000000001', 'tp-2000000002'] };
-    const demoSvcHomes = { govee: { h1: ['gv-H6008_AA11'] }, hue: { h1: ['hu-1'] }, sensibo: { h1: ['se-pod1'] } };
+    const demoSvcHomes = { govee: { h1: ['gv-H6008_AA11'] }, hue: { h1: ['hu-1'] }, sensibo: { h1: ['se-pod1'] }, smartthings: { h1: ['st-garage1'] } };
     const demoSvcFields = {
       govee: [{ key: 'apiKey', label: 'Govee API key', type: 'password', required: true, hint: 'Apply in the Govee Home app: Settings > About Us > Apply for API Key.' }],
       switchbot: [{ key: 'token', label: 'SwitchBot token', type: 'password', required: true }, { key: 'secret', label: 'SwitchBot secret', type: 'password', required: true }],
@@ -9981,8 +10014,9 @@ function kClockPicker() {
           if (dev.status.control === 'stop' && b.commands.some((c) => c.code === 'control')) dev.status.percent_control = dev.status.percent_state;
           else dev._mv = setInterval(() => {
             const t = dev.status.percent_control, c = dev.status.percent_state;
-            if (c === t) { clearInterval(dev._mv); return; }
+            if (c === t) { clearInterval(dev._mv); if (dev.status.cover_binary) dev.status.cover_state = t >= 100 ? 'open' : 'closed'; return; }
             dev.status.percent_state = c + Math.sign(t - c) * Math.min(10, Math.abs(t - c));
+            if (dev.status.cover_binary) dev.status.cover_state = t > c ? 'opening' : 'closing';
           }, 1000);
         } else if ('percent_control' in dev.status) dev.status.percent_state = dev.status.percent_control;
         return { ok: true };
