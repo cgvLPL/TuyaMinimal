@@ -1,4 +1,8 @@
-// Shared storage in a Neon Postgres database (added from Vercel's Storage tab).
+// Shared storage in a Neon Postgres database (added from Vercel's Storage tab),
+// or in a Turso (libSQL/SQLite) database when TURSO_DATABASE_URL +
+// TURSO_AUTH_TOKEN are set (2.96.13 groundwork for the planned migration off
+// Neon Free's compute-hour metering; with no TURSO_* env vars the Neon path
+// below is used exactly as before).
 // Used to sync settings across devices and to keep user accounts and sign-in sessions.
 // Everything lives in one small key/value table that's created automatically.
 //
@@ -15,8 +19,14 @@ const redis = require('./redis');
 const TABLE = 'tuyahome_kv';
 const ACT = 'tuyahome_activity';
 const url = () => process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.NEON_DATABASE_URL || '';
-let backend = null; // tests inject an in-memory backend; production uses Neon below
-const enabled = () => !!backend || !!url();
+const tursoUrl = () => process.env.TURSO_DATABASE_URL || '';
+const tursoToken = () => process.env.TURSO_AUTH_TOKEN || '';
+// Turso wins when both its env vars are set. Local file:/:memory: URLs need
+// no token (tests, local dev); a remote libsql:// URL without a token falls
+// back to Neon rather than failing every request.
+const tursoConfigured = () => !!tursoUrl() && (!!tursoToken() || /^(file:|:memory:)/.test(tursoUrl()));
+let backend = null; // tests inject an in-memory backend; production uses Turso/Neon below
+const enabled = () => !!backend || tursoConfigured() || !!url();
 
 // Keys that must never be tenant-prefixed.
 const GLOBAL = /^(tenant:|tenantemail:|tenants:|sess:|fail:|rl:|verify:|reset:|invite:)/;
@@ -24,7 +34,7 @@ function scoped(key) { return GLOBAL.test(key) ? key : ctx.prefix() + key; }
 
 let sqlFn = null, ready = null;
 function client() {
-  if (!url()) throw new TuyaError('The database is not set up. See the README section "Sync and users".', 'no_storage', 503);
+  if (!url()) throw new TuyaError('The database is not set up. Add Neon (DATABASE_URL) or Turso (TURSO_DATABASE_URL + TURSO_AUTH_TOKEN) — see the README section "Sync and users".', 'no_storage', 503);
   if (!sqlFn) {
     let neon;
     try { ({ neon } = require('@neondatabase/serverless')); }
@@ -159,7 +169,127 @@ const neonBackend = {
   deletePrefix: neonDeletePrefix, listPrefix: neonListPrefix,
   deleteActivityTenant: neonDeleteActivityTenant
 };
-const be = () => backend || neonBackend;
+
+// ---------- Turso (libSQL/SQLite) backend (2.96.13) ----------
+// Same tables, same semantics as the Neon backend above; selected only when
+// TURSO_DATABASE_URL + TURSO_AUTH_TOKEN are set (see tursoConfigured).
+// Differences from the Postgres SQL: positional ? placeholders bound in
+// textual order (listActivity/incr reference params out of order in the
+// Neon versions — the arg arrays below follow the ? order in each string),
+// tenant_id folded into CREATE TABLE (SQLite has no ADD COLUMN IF NOT
+// EXISTS), and integer columns coerced to Number (libSQL's HTTP encoding
+// can surface them as strings).
+let tursoClient = null, tursoReady = null;
+function turso() {
+  if (!tursoClient) {
+    let createClient;
+    try { ({ createClient } = require('@libsql/client')); }
+    catch (e) { throw new TuyaError('The Turso database driver is missing. Make sure package.json lists @libsql/client, then redeploy.', 'storage', 500); }
+    tursoClient = createClient({ url: tursoUrl(), authToken: tursoToken() || undefined });
+  }
+  return tursoClient;
+}
+async function tq(text, params) {
+  try {
+    const rs = await turso().execute({ sql: text, args: params || [] });
+    return rs.rows;
+  } catch (e) {
+    console.error('database error:', e && e.message);
+    throw new TuyaError(dbErrorMessage(e && e.message), 'storage', 502);
+  }
+}
+async function tursoSetup() {
+  if (!tursoReady) {
+    tursoReady = (async () => {
+      await tq(`CREATE TABLE IF NOT EXISTS ${TABLE} (key TEXT PRIMARY KEY, value TEXT NOT NULL, expires_at BIGINT)`);
+      await tq(`CREATE TABLE IF NOT EXISTS ${ACT} (id TEXT PRIMARY KEY, at BIGINT NOT NULL, user_id TEXT, user_name TEXT, home_id TEXT, kind TEXT, text TEXT NOT NULL, tenant_id TEXT)`);
+      await tq(`CREATE INDEX IF NOT EXISTS ${ACT}_at ON ${ACT} (at)`);
+      await tq(`CREATE INDEX IF NOT EXISTS ${ACT}_tenant ON ${ACT} (tenant_id, at)`);
+    })().catch((e) => { tursoReady = null; throw e; });
+  }
+  return tursoReady;
+}
+async function tursoAddActivity(e) {
+  await tursoSetup();
+  const id = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  await tq(`INSERT INTO ${ACT} (id, at, user_id, user_name, home_id, kind, text, tenant_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    [id, Date.now(), e.userId || null, e.userName || null, e.homeId || null, e.kind || null, String(e.text).slice(0, 200), e.tenantId || null]);
+  if (Math.random() < 0.02) await tq(`DELETE FROM ${ACT} WHERE at < ?`, [Date.now() - KEEP_MS]).catch(() => null);
+}
+async function tursoListActivity({ homeId, includeGlobal, before, limit, tenantId }) {
+  await tursoSetup();
+  const owner = !tenantId || tenantId === ctx.OWNER_TENANT;
+  const rows = await tq(`SELECT id, at, user_name, home_id, kind, text FROM ${ACT}
+            WHERE (CASE WHEN ? = 1 THEN (tenant_id IS NULL OR tenant_id = 'owner') ELSE tenant_id = ? END)
+              AND (home_id = ? OR (? = 1 AND home_id IS NULL)) AND at < ? AND at > ?
+            ORDER BY at DESC LIMIT ?`,
+    [owner ? 1 : 0, tenantId || '', homeId || '', includeGlobal ? 1 : 0,
+     before || Date.now() + 1, Date.now() - KEEP_MS, Math.min(100, limit || 50)]);
+  return rows.map((r) => ({ id: r.id, at: Number(r.at), user_name: r.user_name, home_id: r.home_id, kind: r.kind, text: r.text }));
+}
+async function tursoDeleteActivityTenant(tenantId) {
+  await tursoSetup();
+  await tq(`DELETE FROM ${ACT} WHERE tenant_id = ?`, [tenantId]);
+}
+async function tursoSweep() {
+  if (Math.random() < 0.05) await tq(`DELETE FROM ${TABLE} WHERE expires_at IS NOT NULL AND expires_at <= ?`, [Date.now()]).catch(() => null);
+}
+async function tursoGetJSON(key, fallback) {
+  await tursoSetup();
+  const rows = await tq(`SELECT value FROM ${TABLE} WHERE key = ? AND (expires_at IS NULL OR expires_at > ?)`, [key, Date.now()]);
+  if (!rows.length) return fallback;
+  try { return JSON.parse(rows[0].value); } catch (e) { return fallback; }
+}
+async function tursoSetJSON(key, value, ttlSeconds) {
+  await tursoSetup();
+  const expires = ttlSeconds ? Date.now() + ttlSeconds * 1000 : null;
+  await tq(`INSERT INTO ${TABLE} (key, value, expires_at) VALUES (?, ?, ?)
+           ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, expires_at = EXCLUDED.expires_at`,
+    [key, JSON.stringify(value), expires]);
+  await tursoSweep();
+}
+async function tursoDel(key) {
+  await tursoSetup();
+  await tq(`DELETE FROM ${TABLE} WHERE key = ?`, [key]);
+}
+async function tursoCount(key) {
+  await tursoSetup();
+  const rows = await tq(`SELECT value FROM ${TABLE} WHERE key = ? AND (expires_at IS NULL OR expires_at > ?)`, [key, Date.now()]);
+  return rows.length ? Number(rows[0].value) || 0 : 0;
+}
+async function tursoIncr(key, ttlSeconds) {
+  await tursoSetup();
+  const now = Date.now(), until = now + ttlSeconds * 1000;
+  const rows = await tq(`INSERT INTO ${TABLE} (key, value, expires_at) VALUES (?, '1', ?)
+    ON CONFLICT (key) DO UPDATE SET
+      value = CASE WHEN ${TABLE}.expires_at IS NOT NULL AND ${TABLE}.expires_at <= ? THEN '1'
+                   ELSE CAST(CAST(${TABLE}.value AS INTEGER) + 1 AS TEXT) END,
+      expires_at = CASE WHEN ${TABLE}.expires_at IS NOT NULL AND ${TABLE}.expires_at <= ? THEN ?
+                        ELSE ${TABLE}.expires_at END
+    RETURNING value`, [key, until, now, now, until]);
+  return rows.length ? Number(rows[0].value) : 1;
+}
+async function tursoDeletePrefix(prefix) {
+  await tursoSetup();
+  await tq(`DELETE FROM ${TABLE} WHERE key LIKE ? ESCAPE '\\'`, [likePrefix(prefix)]);
+}
+async function tursoListPrefix(prefix) {
+  await tursoSetup();
+  const rows = await tq(`SELECT key, value FROM ${TABLE} WHERE key LIKE ? ESCAPE '\\'
+                        AND (expires_at IS NULL OR expires_at > ?) LIMIT 5000`, [likePrefix(prefix), Date.now()]);
+  return rows.map((r) => {
+    let value = null;
+    try { value = JSON.parse(r.value); } catch (e) { /* keep null */ }
+    return { key: r.key, value };
+  });
+}
+const tursoBackend = {
+  getJSON: tursoGetJSON, setJSON: tursoSetJSON, del: tursoDel, count: tursoCount, incr: tursoIncr,
+  addActivity: tursoAddActivity, listActivity: tursoListActivity,
+  deletePrefix: tursoDeletePrefix, listPrefix: tursoListPrefix,
+  deleteActivityTenant: tursoDeleteActivityTenant
+};
+const be = () => backend || (tursoConfigured() ? tursoBackend : neonBackend);
 
 // ---------- In-memory read-through cache (2.96.11) ----------
 // Neon Free meters compute awake time; polling and the automation runner

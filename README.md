@@ -145,10 +145,10 @@ api/_routes/       the endpoints (folders starting with _ aren't deployed as sep
   history.js       sensor history charts from the device's report log
   activity.js      the activity log: who did what (needs the database)
   weather.js       current weather, the next 12 hours, today's high/low, sunrise/sunset, wind and humidity, and outdoor air quality at the home's location (Open-Meteo, cached 5 / 30 minutes)
-api/_lib/          report-log paging, Tuya client and signing, sign-in, home access checks, scene/automation validation, Neon helpers
+api/_lib/          report-log paging, Tuya client and signing, sign-in, home access checks, scene/automation validation, database helpers (Neon/Turso)
 ```
 
-One dependency (the Neon database driver, installed by Vercel) and no build step. Runs on Node 22 (set in package.json).
+Two dependencies (the Neon and Turso database drivers, installed by Vercel) and no build step. Runs on Node 22 (set in package.json).
 
 ## 1. Create a Tuya cloud project
 
@@ -213,6 +213,13 @@ Adding a free Neon Postgres database unlocks icon sync across devices and separa
 2. Vercel adds `DATABASE_URL` to your environment variables automatically (`POSTGRES_URL` works too).
 3. Redeploy. Vercel installs the Neon driver listed in `package.json`, and the app creates its one
    table (`tuyahome_kv`) by itself on first use. In the app, **Me** now shows **People**, and **Me → Settings** shows sync as **On**.
+
+Alternatively, a [Turso](https://turso.tech) (libSQL/SQLite) database works too: create one
+(Vercel Marketplace → Turso Cloud, or turso.tech), then set `TURSO_DATABASE_URL` and
+`TURSO_AUTH_TOKEN`. When both are set, Turso is used instead of Neon — so set them only when
+you mean to switch, and note the data does not move by itself: a fresh Turso database starts
+empty. Turso's free tier meters rows read/written rather than compute awake-time, which suits
+the every-minute automation runner better than Neon Free's 100 CU-hours/month.
 
 People:
 - The owner signs in with `APP_PASSWORD` and is always an admin.
@@ -279,6 +286,7 @@ exactly as before):
 | Name | Value |
 |---|---|
 | `DATABASE_URL` | Neon Postgres (Vercel Storage tab) — accounts live here |
+| `TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN` | Optional alternative database: when both are set, Turso (libSQL/SQLite) is used instead of Neon. Data does not move automatically — only set these on a database that already holds your data (or a fresh install) |
 | `UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN` (or Vercel's `KV_REST_API_URL` + `KV_REST_API_TOKEN`) | Optional but recommended on Neon Free: automation-runner state lives in Upstash Redis so the every-minute runner doesn't keep Neon compute awake (100 CU-hours/month blew on 2026-12-19 without it). Free Upstash tier is plenty. Without them the runner state stays in Neon and is write-throttled instead |
 | `TENANT_SECRET_KEY` | 32 random bytes, base64 or hex. Generate: `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`. Losing/rotating it makes stored household secrets unreadable (they re-enter them in Me → Account) |
 

@@ -2,6 +2,10 @@
 
 Newest first. The same list is in the app under **Me → About → Version**.
 
+## 2.96.13
+
+- Turso (libSQL/SQLite) database backend groundwork, env-gated and inactive by default. `api/_lib/store.js` gains a `tursoBackend` sibling to the Neon backend (same tables/semantics; `?` placeholders bound in textual order, `tenant_id` folded into CREATE TABLE, integer columns coerced to Number). It is selected only when `TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN` are set (local `file:`/`:memory:` URLs need no token); with no `TURSO_*` env vars the Neon path is byte-for-byte the 2.96.12 behaviour. `@libsql/client` added to dependencies alongside `@neondatabase/serverless` (removed only after the migration proves out). New `tests/turso.test.js` runs the backend against local libSQL. No data moves in this release; the merge + flip happens separately.
+
 ## 2.96.12
 
 - Redis automation state also accepts Vercel's `KV_REST_API_URL` / `KV_REST_API_TOKEN` env names.
