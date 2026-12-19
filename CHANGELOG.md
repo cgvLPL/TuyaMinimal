@@ -2,6 +2,10 @@
 
 Newest first. The same list is in the app under **Me → About → Version**.
 
+## 2.96.16
+
+- Running fans spin: the fan glyph's blades are wrapped in a `.fan-blades` group and rotate (CSS `fan-spin` keyframes, `transform-box: view-box`, origin at the hub) whenever the fan is on and online. Duration comes from the reported speed — `fan_speed_percent` maps 1–100% to 2.5s–0.4s per revolution, `fan_speed_enum`/gear `fan_speed` map onto the same scale, no speed reported = 1.2s. Applied via `deviceIcon` (Home/room tiles, device page header, wall-tablet control tiles, quick-control sheet, device lists) plus the direct-glyph spots: quick-control pill/knob, wall-tablet modular tiles, the rocker knob, and per-switch channel icons chosen as a fan. Scene/automation summary chips keep static icons (they show the action's target state, not live state). `prefers-reduced-motion` disables the spin. Demo gains a Ceiling fan (Living room, on at 60%).
+
 ## 2.96.15
 
 - Migration endpoint auth: `migrate-db` now checks the `x-migrate-secret` header against `AUTO_RUN_SECRET` (already set for the automation runner) instead of a separate `MIGRATE_SECRET`, whose value wasn't retrievable. Same constant-time compare; unset = 404, wrong/missing = 401. Temporary — endpoint and this reuse are removed in the post-migration cleanup.

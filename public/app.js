@@ -4,6 +4,7 @@
 
   // Shown in Me > About > Version, newest first. Add an entry with every release.
   const CHANGELOG = [
+    {"v": "2.96.16", "items": ["A running fan now looks like one: its icon blades spin while the fan is on — on its tile, its page, quick control and the wall tablet — faster at higher fan speeds, and still when off. Demo mode gains a ceiling fan so you can see it."]},
     {"v": "2.96.15", "items": ["Database migration groundwork, continued: the temporary data-copy step now uses the automation secret already on the server, so the move to the new Turso database can go ahead. Nothing changes until the switch is flipped."]},
     {"v": "2.96.14", "items": ["More database migration groundwork: the server can now copy its data to the new Turso database and switch over only when told to, so the move off the old database plan can happen without losing settings, people or sign-ins. Nothing changes until the switch is flipped."]}, {"v": "2.96.13", "items": ["Database groundwork: the server can now use a Turso database when one is configured, as a step toward moving off the database plan whose free allowance ran out in December. Nothing changes yet — same database, same data, no behaviour change."]}, {"v": "2.96.12", "items": ["Redis automation state also accepts Vercel's KV_REST_API_URL / KV_REST_API_TOKEN env names, so the connected Upstash store activates without manual renaming."]}, {"v": "2.96.11", "items": ["Database usage fix: the app no longer keeps its database awake around the clock (polling and the every-minute automation runner were burning the free monthly allowance, which ran out mid-December). Settings, linked-service credentials and household records are now remembered by the server between requests, unchanged automation state is not rewritten, and Party mode beats no longer fill the Activity log. Setting UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN on the server also moves automation state to Redis so the database can sleep properly.", "If the database is unavailable, the app now says so in one plain sentence instead of showing raw error text."]},
     {"v": "2.96.10", "items": ["SmartThings garage doors and other binary covers now get working Open/Close buttons and long-press control (they showed Closed/Open with no controls before). Dragging snaps to Open or Closed — there is no position or Stop on a garage door, so neither is faked. Shades with a level keep position + Stop (pause).", "Seven new Apple Home-style device icons in Me > Device icons: Black desk lamp, White column lamp, Orange donut lamp, Blue table lamp, White air conditioner, Paper lantern lamp and Orange star lamp — alongside the existing photos of the same devices."]},
@@ -1810,7 +1811,7 @@
     const k = channelIconKey(d, code);
     if (k) {
       if (PHOTOS[k]) return photoOk ? photoImg(PHOTOS[k]) : glyph(PH_GLYPH[k] || 'generic', size);
-      return glyph(k, size);
+      return glyph(k, size, k === 'fan' && d.online && d.status[code] ? fanDurFromStatus(d.status) : null);
     }
     return glyph(channelGlyph(d, code), size);
   }
@@ -3114,7 +3115,7 @@
     plug: '<path d="M9 2v6M15 2v6M6 8h12v3a6 6 0 0 1-12 0V8zM12 17v5"/>',
     climate: '<rect x="2" y="4" width="20" height="9" rx="2"/><path d="M6 9h12M8 17v3M12 17v4M16 17v3"/>',
     cover: '<path d="M3 3h18M5 3v18M19 3v18M5 21c2-5 2-11 0-18M19 21c-2-5-2-11 0-18"/>',
-    fan: '<circle cx="12" cy="12" r="2"/><path d="M12 10c0-4 1-7 4-7s2 5-2 7M14 12c4 0 7 1 7 4s-5 2-7-2M12 14c0 4-1 7-4 7s-2-5 2-7M10 12c-4 0-7-1-7-4s5-2 7 2"/>',
+    fan: '<g class="fan-blades"><circle cx="12" cy="12" r="2"/><path d="M12 10c0-4 1-7 4-7s2 5-2 7M14 12c4 0 7 1 7 4s-5 2-7-2M12 14c0 4-1 7-4 7s-2-5 2-7M10 12c-4 0-7-1-7-4s5-2 7 2"/></g>',
     sensor: '<path d="M6 3h9v18H6zM15 7l4 1v9l-4 1M11 12h.01"/>',
     thermo: '<path d="M14 14.8V5a2 2 0 0 0-4 0v9.8a4 4 0 1 0 4 0z"/>',
     camera: '<path d="M3 7h12v10H3zM15 10l6-3v10l-6-3"/>',
@@ -3250,8 +3251,9 @@
     }
     return id;
   }
-  function glyph(key, size) {
-    const z = size || 22, f = PF[key], open = '<svg class="glyph" width="' + z + '" height="' + z + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">';
+  function glyph(key, size, spin) {
+    const z = size || 22, f = PF[key], spinning = key === 'fan' && spin > 0,
+      open = '<svg class="glyph' + (spinning ? ' fan-spin' : '') + '"' + (spinning ? ' style="--fan-dur:' + spin + 's"' : '') + ' width="' + z + '" height="' + z + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">';
     if (!P[key]) return icon(key, size);
     if (!f) return open + '<g fill="currentColor">' + P[key] + '</g></svg>';
     let body = '';
@@ -3294,7 +3296,24 @@
     list.forEach((d) => { const c = catOf(d); if (!by.has(c)) by.set(c, []); by.get(c).push(d); });
     return CATS.filter((c) => by.has(c)).map((c) => [c, by.get(c)]);
   }
-  function deviceIcon(d, size) { const ph = photoOf(d); return ph ? photoImg(ph) : glyph(iconKeyOf(d), size); }
+  // A running fan's blades turn, faster at higher speeds: seconds per revolution from the
+  // reported speed (percent, enum or gear), a gentle default when the fan reports none.
+  // Null when the fan is off/offline or the icon isn't the fan glyph. CSS honours reduced motion.
+  function fanSpinDur(d) {
+    if (!d || !d.online || iconKeyOf(d) !== 'fan' || !isOn(d)) return null;
+    return fanDurFromStatus(d.status || {});
+  }
+  function fanDurFromStatus(st) {
+    let pct = typeof st.fan_speed_percent === 'number' ? st.fan_speed_percent : null;
+    if (pct == null && typeof st.fan_speed_enum === 'string') {
+      pct = { low: 25, mid: 50, middle: 50, medium: 50, high: 85, strong: 100, turbo: 100 }[st.fan_speed_enum.toLowerCase()] ?? null;
+    }
+    if (pct == null && typeof st.fan_speed === 'number' && st.fan_speed > 0) pct = Math.min(100, st.fan_speed * 20);
+    if (pct == null) return 1.2;
+    pct = Math.max(1, Math.min(100, pct));
+    return Math.round((2.5 - (pct - 1) / 99 * 2.1) * 100) / 100;
+  }
+  function deviceIcon(d, size) { const ph = photoOf(d); return ph ? photoImg(ph) : glyph(iconKeyOf(d), size, fanSpinDur(d)); }
 
   // ---------- Views ----------
   // Solid tab icons, like the Home app's tab bar.
@@ -3459,10 +3478,10 @@
             '<div class="qc-unit"><button class="qc-pill qc-switch qc-ch" role="switch" aria-label="' + esc(channelName(d, c)) + '" data-act="toggle" data-id="' + esc(d.id) + '" data-code="' + esc(c) + '">' +
             '<span class="qc-knob">' + channelIconHtml(d, c, 30, true) + '</span></button><span class="qc-ch-name">' + esc(channelName(d, c)) + '</span></div>').join('') + '</div>'
         : dim
-        ? '<div class="qc-pill qc-slider" role="slider" tabindex="0" aria-label="' + esc(d.name) + ' ' + qcSliderFor(d).label + '" aria-valuemin="0" aria-valuemax="100"><span class="qc-fill"></span><span class="qc-ico">' + glyph(iconKeyOf(d), 34) + '</span></div>' +
+        ? '<div class="qc-pill qc-slider" role="slider" tabindex="0" aria-label="' + esc(d.name) + ' ' + qcSliderFor(d).label + '" aria-valuemin="0" aria-valuemax="100"><span class="qc-fill"></span><span class="qc-ico">' + glyph(iconKeyOf(d), 34, fanSpinDur(d)) + '</span></div>' +
           (swatches ? '<div class="qc-swatches" role="group" aria-label="Colors"></div>' : '') +
           (kind === 'cover' ? '<div class="qc-cover-btns" role="group" aria-label="Move">' + coverButtons(d, '-qc') + '</div>' : '')
-        : '<button class="qc-pill qc-switch" role="switch" aria-label="' + esc(title) + '" data-act="toggle" data-id="' + esc(d.id) + '"' + (code ? ' data-code="' + esc(code) + '"' : '') + '><span class="qc-knob">' + (code ? channelIconHtml(d, code, 34, true) : glyph(iconKeyOf(d), 34)) + '</span></button>') +
+        : '<button class="qc-pill qc-switch" role="switch" aria-label="' + esc(title) + '" data-act="toggle" data-id="' + esc(d.id) + '"' + (code ? ' data-code="' + esc(code) + '"' : '') + '><span class="qc-knob">' + (code ? channelIconHtml(d, code, 34, true) : glyph(iconKeyOf(d), 34, fanSpinDur(d))) + '</span></button>') +
       '<button class="qc-gear" aria-label="All controls for ' + esc(title) + '">' + GEAR + '</button>';
     shell.app.appendChild(el);
     qc = { id: d.id, code, el, last: null, lastCh: {}, drag: null, focusBack: document.activeElement, page, back: !!(opts && opts.back), kind, sl: dim ? qcSliderFor(d) : null };
@@ -4453,7 +4472,7 @@
     return '<div class="rocker-wrap">' +
       '<span class="rocker-state' + (on ? ' on' : '') + '" aria-hidden="true">' + (busy ? (on ? 'Turning on…' : 'Turning off…') : on ? 'On' : 'Off') + '</span>' +
       '<button class="rocker' + anim + (busy ? ' pending' : '') + '" role="switch" aria-checked="' + on + '" aria-label="' + esc(d.name) + '" data-act="toggle" data-id="' + esc(d.id) + '" data-key="rocker-' + esc(d.id) + '"' + (busy ? ' aria-busy="true"' : '') + (d.online ? '' : ' disabled') + '>' +
-      '<span class="rocker-knob">' + icon(iconKeyOf(d), 30) + '</span></button></div>';
+      '<span class="rocker-knob">' + (iconKeyOf(d) === 'fan' ? glyph('fan', 30, fanSpinDur(d)) : icon(iconKeyOf(d), 30)) + '</span></button></div>';
   }
   // One switch of a split device on its own page: the same big rocker as a plain device,
   // but for just that switch (its own icon, name and on/off).
@@ -6545,7 +6564,7 @@
     const cls = 'k-mt' + (on ? ' on' : '') + (busy ? ' pending' : '') + (!code && qcDimmable(d) && d.online ? ' dimable' : '');
     let gk = iconKeyOf(d);
     if (PH_GLYPH[gk]) gk = PH_GLYPH[gk];
-    const inner = '<span class="km-ic">' + (code ? channelIconHtml(d, code, 44, false) : glyph(gk, 44)) + '</span><span class="km-name">' + esc(name) + '</span><span class="km-sub">' + esc(sub) + '</span>';
+    const inner = '<span class="km-ic">' + (code ? channelIconHtml(d, code, 44, false) : glyph(gk, 44, fanSpinDur(d))) + '</span><span class="km-name">' + esc(name) + '</span><span class="km-sub">' + esc(sub) + '</span>';
     if (!code && (isKioskAc(d) || isKRemoteDev(d))) {
       return '<button class="' + cls + '" data-act="k-open" data-id="' + esc(d.id) + '" data-key="km-' + esc(pick) + '" aria-label="' + esc(name + ', ' + state + ', open controls') + '">' + inner + '</button>';
     }
@@ -9882,6 +9901,7 @@ function kClockPicker() {
         { id: 'dev2', name: 'Floor lamp', category: 'dj', product: 'Smart bulb', online: true, room: 'Living room', status: { switch_led: false, work_mode: 'white', bright_value_v2: 450, temp_value_v2: 500 } },
         { id: 'dev9', name: 'Living room climate', category: 'wsdcg', product: 'Temperature and humidity sensor', online: true, room: 'Living room', status: { va_temperature: 215, va_humidity: 48, battery_state: 'middle' } },
         { id: 'dev13', name: 'Bedroom sensor', category: 'wsdcg', product: 'Temperature and humidity sensor', online: true, room: 'Bedroom', status: { va_temperature: 198, va_humidity: 55, battery_percentage: 15 } },
+        { id: 'dev22', name: 'Ceiling fan', category: 'fs', product: 'Ceiling fan', online: true, room: 'Living room', status: { fan_switch: true, fan_speed_percent: 60 } },
         { id: 'dev3', name: 'Air conditioner', category: 'kt', product: 'AC controller', online: true, room: 'Bedroom', status: { switch: true, temp_set: 24, temp_current: 26, mode: 'cold' } },
         { id: 'dev7', name: 'Bedroom curtains', category: 'cl', product: 'Curtain motor', online: true, room: 'Bedroom', status: { control: 'stop', percent_control: 60, percent_state: 60 } },
         { id: 'st-garage1', name: 'Garage door', category: 'cl', product: 'SmartThings garage door', online: true, room: 'Hallway', status: { control: 'close', percent_control: 0, percent_state: 0, cover_binary: true, cover_state: 'closed' }, svc: 'smartthings', kind: 'cover', supported: true },

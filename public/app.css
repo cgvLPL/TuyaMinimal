@@ -3750,3 +3750,17 @@ html[data-bg] { background-color: #000000; }
   html:not(.kiosk) .tab:hover .pill { filter: brightness(1.04); }
   html:not(.kiosk) .grid.reordering .card:hover { transform: none; }
 }
+
+/* ---------- Running fan ---------- */
+/* The fan glyph's blades turn around the hub (centre of the 24x24 viewBox) while the fan
+   is on; --fan-dur is seconds per revolution, set from the reported speed. Transform only. */
+.fan-spin .fan-blades {
+  transform-box: view-box;
+  transform-origin: 50% 50%;
+  animation: fan-spin var(--fan-dur, 1.2s) linear infinite;
+  will-change: transform;
+}
+@keyframes fan-spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .fan-spin .fan-blades { animation: none; will-change: auto; }
+}

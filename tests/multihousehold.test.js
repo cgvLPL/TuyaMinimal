@@ -998,6 +998,23 @@ async function call(route, method, body, key, query, headers) {
       return line.includes('{ b:') && !/#[0-9a-fA-F]{3,8}/.test(line) && !/#[0-9a-fA-F]{3,8}/.test(pLine);
     }), 'seven icons are single-colour filled glyphs (PF body, no product colours)');
 
+    // Running-fan spin (2.96.16): blades group, speed-mapped duration, reduced-motion off.
+    const appCssFan = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.css'), 'utf8');
+    ok(appJs.includes('<g class="fan-blades">') && appJs.includes(' fan-spin') && appJs.includes('--fan-dur:'),
+      'fan glyph blades wrapped for spinning, duration passed as CSS var');
+    const fanFn = appJs.slice(appJs.indexOf('function fanDurFromStatus'), appJs.indexOf('function deviceIcon'));
+    const fanDur = eval('(' + fanFn.replace('function fanDurFromStatus', 'function') + ')');
+    ok(fanDur({}) === 1.2 && fanDur({ fan_speed_percent: 1 }) === 2.5 && fanDur({ fan_speed_percent: 100 }) === 0.4 &&
+       fanDur({ fan_speed_percent: 60 }) > 0.4 && fanDur({ fan_speed_percent: 60 }) < 2.5 &&
+       fanDur({ fan_speed_enum: 'low' }) > fanDur({ fan_speed_enum: 'high' }) &&
+       fanDur({ fan_speed: 1 }) > fanDur({ fan_speed: 5 }),
+      'fan spin duration maps speed to 2.5s..0.4s per revolution, 1.2s default');
+    ok(appCssFan.includes('@keyframes fan-spin') && appCssFan.includes('.fan-spin .fan-blades') &&
+       /prefers-reduced-motion: reduce\) \{[^}]*\.fan-spin \.fan-blades \{ animation: none/.test(appCssFan),
+      'fan spin keyframes present, disabled under prefers-reduced-motion');
+    ok(appJs.includes("id: 'dev22', name: 'Ceiling fan', category: 'fs'") && appJs.includes('fan_speed_percent: 60'),
+      'demo mode has a running ceiling fan');
+
   }
 
   console.log('\nAll ' + passed + ' checks passed.');
