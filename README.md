@@ -222,8 +222,9 @@ does not move by itself: a fresh Turso database starts empty. Turso's free tier 
 read/written rather than compute awake-time, which suits the every-minute automation runner
 better than Neon Free's 100 CU-hours/month.
 
-Temporary migration endpoint (2.96.14, to be removed after the move): with `MIGRATE_SECRET`
-set, `POST /api/router?r=migrate-db` with header `x-migrate-secret` copies/merges the Neon
+Temporary migration endpoint (2.96.14, to be removed after the move):
+`POST /api/router?r=migrate-db` with header `x-migrate-secret` set to the
+`AUTO_RUN_SECRET` value (reused temporarily; unset = endpoint disabled, 404) copies/merges the Neon
 tables into Turso server-side (`status` / `copy` / `merge` ops; counts, keys and hashes only
 in responses, never values). Sequence: stage Turso credentials, run `copy`, save the returned
 manifest, set `TURSO_ACTIVE=1` and redeploy; later `merge` with that manifest folds in a
@@ -296,7 +297,7 @@ exactly as before):
 | `DATABASE_URL` | Neon Postgres (Vercel Storage tab) — accounts live here |
 | `TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN` | Optional alternative database (Turso/libSQL). Credentials alone do not switch the app — see `TURSO_ACTIVE` |
 | `TURSO_ACTIVE` | Set to `1` to actually run on Turso instead of Neon. Leave unset while staging credentials/copying data; removing it and redeploying rolls back to Neon |
-| `MIGRATE_SECRET` | Temporary (2.96.14): enables the secret-guarded `migrate-db` copy/merge endpoint. Unset = endpoint disabled (404). Remove after the migration |
+| `AUTO_RUN_SECRET` | Automation-runner secret (once-a-minute cron sends it as `x-auto-secret`). Temporarily (2.96.14/2.96.15) it also guards the `migrate-db` copy/merge endpoint (`x-migrate-secret` header); that reuse is removed after the migration. Unset = runner unconfigured and migrate endpoint disabled (404) |
 | `UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN` (or Vercel's `KV_REST_API_URL` + `KV_REST_API_TOKEN`) | Optional but recommended on Neon Free: automation-runner state lives in Upstash Redis so the every-minute runner doesn't keep Neon compute awake (100 CU-hours/month blew on 2026-12-19 without it). Free Upstash tier is plenty. Without them the runner state stays in Neon and is write-throttled instead |
 | `TENANT_SECRET_KEY` | 32 random bytes, base64 or hex. Generate: `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`. Losing/rotating it makes stored household secrets unreadable (they re-enter them in Me → Account) |
 

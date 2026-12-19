@@ -1,4 +1,4 @@
-// migrate-db endpoint tests (2.96.14). Plain node:
+// migrate-db endpoint tests (2.96.14; AUTO_RUN_SECRET auth 2.96.15). Plain node:
 //   node tests/migrate.test.js
 // Fake in-memory raw backends are injected via store._setRawForTests; the
 // real route handler is invoked with mock req/res. No database drivers or
@@ -10,7 +10,7 @@ const crypto = require('crypto');
 delete process.env.DATABASE_URL;
 delete process.env.TURSO_DATABASE_URL;
 delete process.env.TURSO_ACTIVE;
-process.env.MIGRATE_SECRET = 'test-migrate-secret';
+process.env.AUTO_RUN_SECRET = 'test-migrate-secret';
 
 const store = require('../api/_lib/store');
 const route = require('../api/_routes/migrate-db');
@@ -57,11 +57,11 @@ const hash = (value, expires) => crypto.createHash('sha256')
   ok(res.statusCode === 401, 'missing secret rejected 401');
   res = await call({ op: 'status' }, { 'x-migrate-secret': 'wrong' });
   ok(res.statusCode === 401, 'wrong secret rejected 401');
-  const savedSecret = process.env.MIGRATE_SECRET;
-  delete process.env.MIGRATE_SECRET;
+  const savedSecret = process.env.AUTO_RUN_SECRET;
+  delete process.env.AUTO_RUN_SECRET;
   res = await call({ op: 'status' }, auth);
-  ok(res.statusCode === 404, 'MIGRATE_SECRET unset -> 404 disabled');
-  process.env.MIGRATE_SECRET = savedSecret;
+  ok(res.statusCode === 404, 'AUTO_RUN_SECRET unset -> 404 disabled');
+  process.env.AUTO_RUN_SECRET = savedSecret;
   res = await call({ op: 'nope' }, auth);
   ok(res.statusCode === 400, 'unknown op rejected 400');
 

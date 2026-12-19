@@ -1,10 +1,12 @@
 // POST /api/router?r=migrate-db — TEMPORARY database migration endpoint
-// (2.96.14). Copies/merges whole tables between Neon (source) and Turso
+// (2.96.14; auth switched to AUTO_RUN_SECRET in 2.96.15). Copies/merges whole tables between Neon (source) and Turso
 // (target) server-side, where both credential sets already live, so no
 // database password or token ever passes through chat or a local script.
 //
-// Auth: x-migrate-secret header must equal env MIGRATE_SECRET
-// (constant-time compare). With MIGRATE_SECRET unset the route answers 404
+// Auth: x-migrate-secret header must equal env AUTO_RUN_SECRET (the
+// automation runner's secret, reused temporarily — no separate migrate
+// secret to provision). Constant-time compare. With AUTO_RUN_SECRET
+// unset the route answers 404
 // like an unknown endpoint — disabled. Responses carry counts, key names
 // and SHA-256 hashes only, never row values; nothing here logs secrets or
 // values.
@@ -113,10 +115,10 @@ async function merge(raw, manifest) {
 }
 
 module.exports = handler(['POST'], async (req, body) => {
-  if (!process.env.MIGRATE_SECRET) {
+  if (!process.env.AUTO_RUN_SECRET) {
     throw new TuyaError('Unknown endpoint.', 'not_found', 404);
   }
-  if (!secretOk(req.headers && req.headers['x-migrate-secret'], process.env.MIGRATE_SECRET)) {
+  if (!secretOk(req.headers && req.headers['x-migrate-secret'], process.env.AUTO_RUN_SECRET)) {
     throw new TuyaError('Unauthorized.', 'unauthorized', 401);
   }
   const raw = store._raw();
