@@ -29,7 +29,8 @@ const routes = {
   ewelink: require('./_routes/ewelink'),
   tapo: require('./_routes/tapo'),
   service: require('./_routes/service'),
-  'auto-run': require('./_routes/auto-run')
+  'auto-run': require('./_routes/auto-run'),
+  'migrate-db': require('./_routes/migrate-db') // temporary (2.96.14): Neon -> Turso copy/merge, secret-guarded
 };
 
 module.exports = async (req, res) => {

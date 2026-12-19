@@ -2,6 +2,10 @@
 
 Newest first. The same list is in the app under **Me → About → Version**.
 
+## 2.96.14
+
+- Temporary Neon → Turso migration machinery. Turso now activates only when `TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN` are set **and** `TURSO_ACTIVE=1`, so credentials can be staged in the environment while the app keeps running on Neon; rollback is flag off + redeploy. New secret-guarded endpoint `POST /api/router?r=migrate-db` (`x-migrate-secret` = `MIGRATE_SECRET`; 404 when unset) with `status` / `copy` / `merge` ops: copy upserts every KV row (expiry verbatim) and insert-or-ignores activity into Turso and returns counts plus a hash manifest; merge three-way-merges a newer Neon source into live Turso against that manifest (source-only changes copied, both-changed keys reported as conflicts and never overwritten, deletions reported only, activity unioned by id). Responses carry counts/keys/hashes only, never values. Raw whole-table access lives in `store._raw`. Endpoint, flag and raw access are to be removed in the cleanup release after the migration.
+
 ## 2.96.13
 
 - Turso (libSQL/SQLite) database backend groundwork, env-gated and inactive by default. `api/_lib/store.js` gains a `tursoBackend` sibling to the Neon backend (same tables/semantics; `?` placeholders bound in textual order, `tenant_id` folded into CREATE TABLE, integer columns coerced to Number). It is selected only when `TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN` are set (local `file:`/`:memory:` URLs need no token); with no `TURSO_*` env vars the Neon path is byte-for-byte the 2.96.12 behaviour. `@libsql/client` added to dependencies alongside `@neondatabase/serverless` (removed only after the migration proves out). New `tests/turso.test.js` runs the backend against local libSQL. No data moves in this release; the merge + flip happens separately.

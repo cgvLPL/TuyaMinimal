@@ -1,8 +1,10 @@
 // Shared storage in a Neon Postgres database (added from Vercel's Storage tab),
 // or in a Turso (libSQL/SQLite) database when TURSO_DATABASE_URL +
-// TURSO_AUTH_TOKEN are set (2.96.13 groundwork for the planned migration off
-// Neon Free's compute-hour metering; with no TURSO_* env vars the Neon path
-// below is used exactly as before).
+// TURSO_AUTH_TOKEN are set AND TURSO_ACTIVE=1 (2.96.13 groundwork, 2.96.14
+// flag, for the migration off Neon Free's compute-hour metering). The flag
+// lets the Turso credentials exist in the environment — so the temporary
+// migrate-db endpoint can copy data into Turso — while the app itself keeps
+// running on Neon exactly as before. Rollback is TURSO_ACTIVE off + redeploy.
 // Used to sync settings across devices and to keep user accounts and sign-in sessions.
 // Everything lives in one small key/value table that's created automatically.
 //
@@ -21,12 +23,15 @@ const ACT = 'tuyahome_activity';
 const url = () => process.env.DATABASE_URL || process.env.POSTGRES_URL || process.env.NEON_DATABASE_URL || '';
 const tursoUrl = () => process.env.TURSO_DATABASE_URL || '';
 const tursoToken = () => process.env.TURSO_AUTH_TOKEN || '';
-// Turso wins when both its env vars are set. Local file:/:memory: URLs need
-// no token (tests, local dev); a remote libsql:// URL without a token falls
-// back to Neon rather than failing every request.
+// Turso is configured when both its env vars are set. Local file:/:memory:
+// URLs need no token (tests, local dev); a remote libsql:// URL without a
+// token falls back to Neon rather than failing every request. Configured is
+// not active: the app only runs on Turso once TURSO_ACTIVE=1 as well, so
+// credentials can be staged (and data copied in) before the flip.
 const tursoConfigured = () => !!tursoUrl() && (!!tursoToken() || /^(file:|:memory:)/.test(tursoUrl()));
+const tursoActive = () => tursoConfigured() && process.env.TURSO_ACTIVE === '1';
 let backend = null; // tests inject an in-memory backend; production uses Turso/Neon below
-const enabled = () => !!backend || tursoConfigured() || !!url();
+const enabled = () => !!backend || tursoActive() || !!url();
 
 // Keys that must never be tenant-prefixed.
 const GLOBAL = /^(tenant:|tenantemail:|tenants:|sess:|fail:|rl:|verify:|reset:|invite:)/;
@@ -34,7 +39,7 @@ function scoped(key) { return GLOBAL.test(key) ? key : ctx.prefix() + key; }
 
 let sqlFn = null, ready = null;
 function client() {
-  if (!url()) throw new TuyaError('The database is not set up. Add Neon (DATABASE_URL) or Turso (TURSO_DATABASE_URL + TURSO_AUTH_TOKEN) — see the README section "Sync and users".', 'no_storage', 503);
+  if (!url()) throw new TuyaError('The database is not set up. Add Neon (DATABASE_URL) or Turso (TURSO_DATABASE_URL + TURSO_AUTH_TOKEN + TURSO_ACTIVE=1) — see the README section "Sync and users".', 'no_storage', 503);
   if (!sqlFn) {
     let neon;
     try { ({ neon } = require('@neondatabase/serverless')); }
@@ -172,7 +177,8 @@ const neonBackend = {
 
 // ---------- Turso (libSQL/SQLite) backend (2.96.13) ----------
 // Same tables, same semantics as the Neon backend above; selected only when
-// TURSO_DATABASE_URL + TURSO_AUTH_TOKEN are set (see tursoConfigured).
+// TURSO_DATABASE_URL + TURSO_AUTH_TOKEN are set and TURSO_ACTIVE=1
+// (see tursoConfigured/tursoActive).
 // Differences from the Postgres SQL: positional ? placeholders bound in
 // textual order (listActivity/incr reference params out of order in the
 // Neon versions — the arg arrays below follow the ? order in each string),
@@ -289,7 +295,103 @@ const tursoBackend = {
   deletePrefix: tursoDeletePrefix, listPrefix: tursoListPrefix,
   deleteActivityTenant: tursoDeleteActivityTenant
 };
-const be = () => backend || (tursoConfigured() ? tursoBackend : neonBackend);
+const be = () => backend || (tursoActive() ? tursoBackend : neonBackend);
+
+// ---------- Raw row access for the temporary migrate-db endpoint (2.96.14) --
+// Whole-table reads/writes for copying between Neon and Turso server-side,
+// where both credential sets already live. Rows are plain objects with
+// integer columns coerced to Number (or null); expires_at is preserved
+// verbatim so sessions/counters survive the move. Remove with the endpoint
+// once the migration is done.
+const ACT_COLS = ['id', 'at', 'user_id', 'user_name', 'home_id', 'kind', 'text', 'tenant_id'];
+const normKv = (r) => ({ key: r.key, value: r.value, expires_at: r.expires_at == null ? null : Number(r.expires_at) });
+const normAct = (r) => ({
+  id: r.id, at: Number(r.at), user_id: r.user_id || null, user_name: r.user_name || null,
+  home_id: r.home_id || null, kind: r.kind || null, text: r.text, tenant_id: r.tenant_id || null
+});
+const chunks = (rows, n) => { const out = []; for (let i = 0; i < rows.length; i += n) out.push(rows.slice(i, i + n)); return out; };
+
+const neonRaw = {
+  configured: () => !!url(),
+  async counts() {
+    await setup();
+    const kv = await q(`SELECT COUNT(*) AS n FROM ${TABLE}`);
+    const act = await q(`SELECT COUNT(*) AS n FROM ${ACT}`);
+    return { kv: Number(kv[0].n), activity: Number(act[0].n) };
+  },
+  async listAllKv() { await setup(); return (await q(`SELECT key, value, expires_at FROM ${TABLE}`)).map(normKv); },
+  async listAllActivity() { await setup(); return (await q(`SELECT ${ACT_COLS.join(', ')} FROM ${ACT}`)).map(normAct); },
+  async upsertKvRows(rows) {
+    await setup();
+    for (const part of chunks(rows, 100)) {
+      const params = [], tuples = part.map((r, i) => {
+        params.push(r.key, r.value, r.expires_at == null ? null : Number(r.expires_at));
+        const b = i * 3; return `($${b + 1}, $${b + 2}, $${b + 3})`;
+      });
+      await q(`INSERT INTO ${TABLE} (key, value, expires_at) VALUES ${tuples.join(', ')}
+               ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, expires_at = EXCLUDED.expires_at`, params);
+    }
+    return rows.length;
+  },
+  async insertActivityRows(rows) {
+    await setup();
+    for (const part of chunks(rows, 100)) {
+      const params = [], tuples = part.map((r, i) => {
+        for (const c of ACT_COLS) params.push(c === 'at' ? Number(r.at) : (r[c] == null ? null : r[c]));
+        const b = i * ACT_COLS.length;
+        return '(' + ACT_COLS.map((_, j) => '$' + (b + j + 1)).join(', ') + ')';
+      });
+      await q(`INSERT INTO ${ACT} (${ACT_COLS.join(', ')}) VALUES ${tuples.join(', ')} ON CONFLICT (id) DO NOTHING`, params);
+    }
+    return rows.length;
+  }
+};
+
+const tursoRaw = {
+  configured: () => tursoConfigured(),
+  async counts() {
+    await tursoSetup();
+    const kv = await tq(`SELECT COUNT(*) AS n FROM ${TABLE}`);
+    const act = await tq(`SELECT COUNT(*) AS n FROM ${ACT}`);
+    return { kv: Number(kv[0].n), activity: Number(act[0].n) };
+  },
+  async listAllKv() { await tursoSetup(); return (await tq(`SELECT key, value, expires_at FROM ${TABLE}`)).map(normKv); },
+  async listAllActivity() { await tursoSetup(); return (await tq(`SELECT ${ACT_COLS.join(', ')} FROM ${ACT}`)).map(normAct); },
+  async upsertKvRows(rows) {
+    await tursoSetup();
+    for (const part of chunks(rows, 200)) {
+      try {
+        await turso().batch(part.map((r) => ({
+          sql: `INSERT INTO ${TABLE} (key, value, expires_at) VALUES (?, ?, ?)
+                ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value, expires_at = EXCLUDED.expires_at`,
+          args: [r.key, r.value, r.expires_at == null ? null : Number(r.expires_at)]
+        })), 'write');
+      } catch (e) {
+        console.error('database error:', e && e.message);
+        throw new TuyaError(dbErrorMessage(e && e.message), 'storage', 502);
+      }
+    }
+    return rows.length;
+  },
+  async insertActivityRows(rows) {
+    await tursoSetup();
+    for (const part of chunks(rows, 200)) {
+      try {
+        await turso().batch(part.map((r) => ({
+          sql: `INSERT INTO ${ACT} (${ACT_COLS.join(', ')}) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (id) DO NOTHING`,
+          args: ACT_COLS.map((c) => (c === 'at' ? Number(r.at) : (r[c] == null ? null : r[c])))
+        })), 'write');
+      } catch (e) {
+        console.error('database error:', e && e.message);
+        throw new TuyaError(dbErrorMessage(e && e.message), 'storage', 502);
+      }
+    }
+    return rows.length;
+  }
+};
+
+let rawOverride = null; // tests inject fake raw backends
+const raw = () => rawOverride || { neon: neonRaw, turso: tursoRaw };
 
 // ---------- In-memory read-through cache (2.96.11) ----------
 // Neon Free meters compute awake time; polling and the automation runner
@@ -417,7 +519,19 @@ module.exports = {
   enabled, getJSON, setJSON, del, count, incr,
   rawGetJSON, rawSetJSON, rawDel, deletePrefix, listPrefix,
   addActivity, listActivity, deleteActivityTenant,
+  // Temporary migration support (2.96.14): raw whole-table access for the
+  // migrate-db endpoint, backend state for its status op, and a cache clear
+  // so merged rows are not masked by this instance's read-through cache.
+  _raw: raw,
+  _backendState: () => ({
+    neonConfigured: !!url(),
+    tursoConfigured: tursoConfigured(),
+    tursoActive: tursoActive(),
+    active: backend ? 'test' : (tursoActive() ? 'turso' : (!!url() ? 'neon' : 'none'))
+  }),
+  clearCache() { memCache.clear(); memInflight.clear(); },
   _setBackendForTests(b) { backend = b; memCache.clear(); memInflight.clear(); },
+  _setRawForTests(r) { rawOverride = r; },
   _dbErrorMessage: dbErrorMessage,
   _clearCacheForTests() { memCache.clear(); memInflight.clear(); }
 };

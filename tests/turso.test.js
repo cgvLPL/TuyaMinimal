@@ -1,4 +1,4 @@
-// Turso (libSQL) backend tests (2.96.13). Plain node:
+// Turso (libSQL) backend tests (2.96.13, TURSO_ACTIVE flag 2.96.14). Plain node:
 //   node tests/turso.test.js
 // Needs @libsql/client installed (npm install). Runs the real store against
 // a local in-memory libSQL database via the env-gated selection path, with
@@ -15,6 +15,7 @@ delete process.env.KV_REST_API_URL;
 delete process.env.KV_REST_API_TOKEN;
 process.env.TURSO_DATABASE_URL = ':memory:';
 delete process.env.TURSO_AUTH_TOKEN; // local URLs need no token
+process.env.TURSO_ACTIVE = '1'; // 2.96.14: configured is not active without the flag
 
 const store = require('../api/_lib/store');
 const ctx = require('../api/_lib/context');
@@ -25,7 +26,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 (async () => {
   // ---- gating ----
-  ok(store.enabled() === true, 'enabled with only TURSO_DATABASE_URL=:memory: (no Neon env)');
+  ok(store.enabled() === true, 'enabled with TURSO_DATABASE_URL=:memory: + TURSO_ACTIVE=1 (no Neon env)');
+  delete process.env.TURSO_ACTIVE;
+  ok(store.enabled() === false, 'Turso configured but flag off does not enable (Neon path would be used)');
+  ok(store._backendState().tursoConfigured === true && store._backendState().tursoActive === false,
+    'backend state distinguishes configured from active');
+  process.env.TURSO_ACTIVE = '1';
   const savedUrl = process.env.TURSO_DATABASE_URL;
   delete process.env.TURSO_DATABASE_URL;
   ok(store.enabled() === false, 'disabled with no database env at all');

@@ -216,10 +216,18 @@ Adding a free Neon Postgres database unlocks icon sync across devices and separa
 
 Alternatively, a [Turso](https://turso.tech) (libSQL/SQLite) database works too: create one
 (Vercel Marketplace → Turso Cloud, or turso.tech), then set `TURSO_DATABASE_URL` and
-`TURSO_AUTH_TOKEN`. When both are set, Turso is used instead of Neon — so set them only when
-you mean to switch, and note the data does not move by itself: a fresh Turso database starts
-empty. Turso's free tier meters rows read/written rather than compute awake-time, which suits
-the every-minute automation runner better than Neon Free's 100 CU-hours/month.
+`TURSO_AUTH_TOKEN`. Turso only becomes the live database once `TURSO_ACTIVE=1` is also set —
+until then the app keeps running on Neon, so credentials can be staged safely. Note the data
+does not move by itself: a fresh Turso database starts empty. Turso's free tier meters rows
+read/written rather than compute awake-time, which suits the every-minute automation runner
+better than Neon Free's 100 CU-hours/month.
+
+Temporary migration endpoint (2.96.14, to be removed after the move): with `MIGRATE_SECRET`
+set, `POST /api/router?r=migrate-db` with header `x-migrate-secret` copies/merges the Neon
+tables into Turso server-side (`status` / `copy` / `merge` ops; counts, keys and hashes only
+in responses, never values). Sequence: stage Turso credentials, run `copy`, save the returned
+manifest, set `TURSO_ACTIVE=1` and redeploy; later `merge` with that manifest folds in a
+newer Neon source without overwriting anything changed on both sides.
 
 People:
 - The owner signs in with `APP_PASSWORD` and is always an admin.
@@ -286,7 +294,9 @@ exactly as before):
 | Name | Value |
 |---|---|
 | `DATABASE_URL` | Neon Postgres (Vercel Storage tab) — accounts live here |
-| `TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN` | Optional alternative database: when both are set, Turso (libSQL/SQLite) is used instead of Neon. Data does not move automatically — only set these on a database that already holds your data (or a fresh install) |
+| `TURSO_DATABASE_URL` + `TURSO_AUTH_TOKEN` | Optional alternative database (Turso/libSQL). Credentials alone do not switch the app — see `TURSO_ACTIVE` |
+| `TURSO_ACTIVE` | Set to `1` to actually run on Turso instead of Neon. Leave unset while staging credentials/copying data; removing it and redeploying rolls back to Neon |
+| `MIGRATE_SECRET` | Temporary (2.96.14): enables the secret-guarded `migrate-db` copy/merge endpoint. Unset = endpoint disabled (404). Remove after the migration |
 | `UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN` (or Vercel's `KV_REST_API_URL` + `KV_REST_API_TOKEN`) | Optional but recommended on Neon Free: automation-runner state lives in Upstash Redis so the every-minute runner doesn't keep Neon compute awake (100 CU-hours/month blew on 2026-12-19 without it). Free Upstash tier is plenty. Without them the runner state stays in Neon and is write-throttled instead |
 | `TENANT_SECRET_KEY` | 32 random bytes, base64 or hex. Generate: `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`. Losing/rotating it makes stored household secrets unreadable (they re-enter them in Me → Account) |
 
