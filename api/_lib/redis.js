@@ -5,8 +5,8 @@
 // stamps) to Redis lets Neon sleep between real reads/writes. Entirely
 // opt-in: without UPSTASH_REDIS_REST_URL + UPSTASH_REDIS_REST_TOKEN every
 // caller falls back to the Neon KV exactly as before.
-const url = () => String(process.env.UPSTASH_REDIS_REST_URL || '').replace(/\/+$/, '');
-const token = () => process.env.UPSTASH_REDIS_REST_TOKEN || '';
+const url = () => String(process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL || '').replace(/\/+$/, '');
+const token = () => process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN || '';
 const configured = () => !!(url() && token());
 
 // One REST round trip. Commands are arrays: ['GET', key], ['SET', key, value],

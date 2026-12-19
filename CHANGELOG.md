@@ -2,6 +2,10 @@
 
 Newest first. The same list is in the app under **Me → About → Version**.
 
+## 2.96.12
+
+- Redis automation state also accepts Vercel's `KV_REST_API_URL` / `KV_REST_API_TOKEN` env names.
+
 ## 2.96.11
 
 - Database usage fix. Neon Free meters compute awake time (100 CU-hours/month); the every-minute automation runner plus wall-tablet/phone polling read Neon constantly, so the compute never suspended and the quota blew on 2026-12-19 (110.13/100 CU-hours, HTTP 402, everything DB-backed down). Now: settings (10 min, opt-in for poll/runner reads — edit routes still read fresh), Other Services credentials, eWeLink token/creds, Tapo session/creds and tenant records/index (5 min) are cached in the warm server instance with write-through invalidation and clone-in/out; session/user memo 15 s → 5 min; `services.listDevices` checks credentials inside its 30 s device cache instead of before it (was a DB read per status poll); auto-run batches its opening reads, skips rewriting unchanged `auto:prev`/`auto:pending`, and persists `auto:meta` at most every 5 minutes when only `lastRun` moved (fired-map changes always persist at once). Optional Upstash Redis (`UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN`, REST via fetch, no new dependency): `auto:meta/prev/pending/wx` live in Redis under `home:` keys (Neon copy migrated on first read, Neon fallback on Redis errors), and cached-record writes bump a Redis version stamp so other instances re-read once instead of waiting out the TTL. Without Redis, cross-instance staleness is bounded by the TTLs above. Party Mode beats are flagged by the client and no longer write an Activity row each (~10k rows per 30-minute session before); the restore command still logs. Database quota/JSON driver errors surface as "Database unavailable right now — try again later." (server mapping + client guard); the real error stays in server logs.
