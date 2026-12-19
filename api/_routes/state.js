@@ -261,7 +261,7 @@ module.exports = handler(['GET'], async (req) => {
   // the saved settings, the device list, the home list, and (when the app says which home it's
   // showing) that home's devices, rooms, scenes and automations. Before, these ran in 4–5 waves.
   const settingsP = store.enabled()
-    ? store.getJSON('settings', { icons: {} }).then((v) => ({ value: v }), (e) => ({ error: e.message }))
+    ? store.getJSON('settings', { icons: {} }, { cached: true }).then((v) => ({ value: v }), (e) => ({ error: e.message }))
     : Promise.resolve(null);
   const early = wanted && access.homeAllowed(req.user, wanted) ? homeCalls(wanted) : null;
   // Other-service devices for that same home start now too, as soon as the

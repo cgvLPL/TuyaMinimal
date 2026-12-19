@@ -36,7 +36,7 @@ module.exports = handler(['GET'], async (req) => {
   // app-layer ones saved by rename.js; the codes are synthesized from the
   // channels the device reports, so the switch UI works like a Tuya device.
   if (deviceId.startsWith('ew-')) {
-    const settings = store.enabled() ? await store.getJSON('settings', { icons: {} }) : {};
+    const settings = store.enabled() ? await store.getJSON('settings', { icons: {} }, { cached: true }) : {};
     const homes = settings.ewelinkHomes || {};
     const ok = Object.keys(homes).some((h) => Array.isArray(homes[h]) && homes[h].includes(deviceId) && access.homeAllowed(req.user, h));
     if (!ok) throw new TuyaError('You don\'t have access to this device.', 'forbidden', 403);
@@ -50,7 +50,7 @@ module.exports = handler(['GET'], async (req) => {
     return { deviceId, category: 'cz', codes, writable: Object.keys(codes), names };
   }
   if (deviceId.startsWith('tp-')) {
-    const settings = store.enabled() ? await store.getJSON('settings', { icons: {} }) : {};
+    const settings = store.enabled() ? await store.getJSON('settings', { icons: {} }, { cached: true }) : {};
     const homes = settings.tapoHomes || {};
     const ok = Object.keys(homes).some((h) => Array.isArray(homes[h]) && homes[h].includes(deviceId) && access.homeAllowed(req.user, h));
     if (!ok) throw new TuyaError('You don\'t have access to this device.', 'forbidden', 403);
@@ -71,7 +71,7 @@ module.exports = handler(['GET'], async (req) => {
   }
   const svc = services.byPrefix(deviceId);
   if (svc) {
-    const settings = store.enabled() ? await store.getJSON('settings', { icons: {} }) : {};
+    const settings = store.enabled() ? await store.getJSON('settings', { icons: {} }, { cached: true }) : {};
     const homes = settings[services.homesKey(svc)] || {};
     const ok = Object.keys(homes).some((h) => Array.isArray(homes[h]) && homes[h].includes(deviceId) && access.homeAllowed(req.user, h));
     if (!ok) throw new TuyaError('You don\'t have access to this device.', 'forbidden', 403);

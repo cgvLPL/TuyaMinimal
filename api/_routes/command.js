@@ -12,6 +12,10 @@ const CODE = /^[a-z0-9_]{1,48}$/;
 
 module.exports = handler(['POST'], async (req, body) => {
   const deviceId = requireId(body.deviceId, 'device');
+  // Party Mode beats (2.96.11): one command per beat per light used to write
+  // an activity row each (~10k rows for a 30-minute session). The client
+  // flags beats; they still run, they just aren't logged one by one.
+  const logActivity = async (entry) => { if (!body.party) await activity.log(req, entry); };
   // eWeLink devices (2.93.00): ew-<deviceid>. A device may only be controlled when
   // it is assigned to a home the user can access; the Tuya path below is untouched.
   if (deviceId.startsWith('ew-')) {
@@ -20,7 +24,7 @@ module.exports = handler(['POST'], async (req, body) => {
     if (!params) throw new TuyaError('Only on/off switches are supported for eWeLink devices.', 'bad_request', 400);
     let assignedHome = null;
     try {
-      const s = await store.getJSON('settings', { icons: {} });
+      const s = await store.getJSON('settings', { icons: {} }, { cached: true });
       const homes = (s && s.ewelinkHomes) || {};
       for (const [homeId, ids] of Object.entries(homes)) {
         if (Array.isArray(ids) && ids.includes(deviceId)) { await access.requireHome(req.user, homeId); assignedHome = homeId; break; }
@@ -28,7 +32,7 @@ module.exports = handler(['POST'], async (req, body) => {
     } catch (e) { if (e && e.status === 403) throw e; }
     if (!assignedHome) throw new TuyaError('That eWeLink device is not assigned to one of your homes.', 'forbidden', 403);
     await ew.setStatus(deviceId.slice(3), params);
-    await activity.log(req, { kind: 'device', homeId: assignedHome,
+    await logActivity({ kind: 'device', homeId: assignedHome,
       text: activity.describe(commands, activity.deviceName(deviceId, body.name)) });
     return { ok: true, deviceId, result: 'ok', commands };
   }
@@ -39,14 +43,14 @@ module.exports = handler(['POST'], async (req, body) => {
     if (!params) throw new TuyaError('That command isn\'t supported for Tapo devices.', 'bad_request', 400);
     let assignedHome = null;
     try {
-      const s = await store.getJSON('settings', { icons: {} });
+      const s = await store.getJSON('settings', { icons: {} }, { cached: true });
       for (const [homeId, ids] of Object.entries((s && s.tapoHomes) || {})) {
         if (Array.isArray(ids) && ids.includes(deviceId)) { await access.requireHome(req.user, homeId); assignedHome = homeId; break; }
       }
     } catch (e) { if (e && e.status === 403) throw e; }
     if (!assignedHome) throw new TuyaError('That Tapo device is not assigned to one of your homes.', 'forbidden', 403);
     await tp.setStatus(deviceId.slice(3), params);
-    await activity.log(req, { kind: 'device', homeId: assignedHome,
+    await logActivity({ kind: 'device', homeId: assignedHome,
       text: activity.describe(commands, activity.deviceName(deviceId, body.name)) });
     return { ok: true, deviceId, result: 'ok', commands };
   }
@@ -57,14 +61,14 @@ module.exports = handler(['POST'], async (req, body) => {
     if (!commands.length || commands.length > 12) throw new TuyaError('Invalid commands.', 'bad_request', 400);
     let assignedHome = null;
     try {
-      const s = await store.getJSON('settings', { icons: {} });
+      const s = await store.getJSON('settings', { icons: {} }, { cached: true });
       for (const [homeId, ids] of Object.entries((s && s[services.homesKey(svc)]) || {})) {
         if (Array.isArray(ids) && ids.includes(deviceId)) { await access.requireHome(req.user, homeId); assignedHome = homeId; break; }
       }
     } catch (e) { if (e && e.status === 403) throw e; }
     if (!assignedHome) throw new TuyaError('That ' + svc.name + ' device is not assigned to one of your homes.', 'forbidden', 403);
     await services.command(svc, deviceId.slice(svc.prefix.length), commands);
-    await activity.log(req, { kind: 'device', homeId: assignedHome,
+    await logActivity({ kind: 'device', homeId: assignedHome,
       text: activity.describe(commands, activity.deviceName(deviceId, body.name)) });
     return { ok: true, deviceId, result: 'ok', commands };
   }
@@ -80,7 +84,7 @@ module.exports = handler(['POST'], async (req, body) => {
   const result = await call('POST', `/v1.0/devices/${deviceId}/commands`, {
     commands: commands.map((c) => ({ code: c.code, value: typeof c.value === 'object' ? { h: c.value.h, s: c.value.s, v: c.value.v } : c.value }))
   });
-  await activity.log(req, { kind: 'device', homeId: typeof body.homeId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(body.homeId) ? body.homeId : null,
+  await logActivity({ kind: 'device', homeId: typeof body.homeId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(body.homeId) ? body.homeId : null,
     text: activity.describe(commands, activity.deviceName(deviceId, body.name)) });
   return { ok: result !== false };
 });

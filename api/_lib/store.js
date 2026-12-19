@@ -10,6 +10,7 @@
 // tenant id inside their value instead.
 const { TuyaError } = require('./tuya');
 const ctx = require('./context');
+const redis = require('./redis');
 
 const TABLE = 'tuyahome_kv';
 const ACT = 'tuyahome_activity';
@@ -32,12 +33,26 @@ function client() {
   }
   return sqlFn;
 }
+// What the user sees when the database fails (2.96.11). Neon quota errors
+// arrive as raw JSON ("HTTP status 402 … exceeded the quota") and used to be
+// pasted straight into toasts and device pages. Quota/402 and any JSON-shaped
+// driver message become one plain sentence; the real error stays in the
+// server logs. Short plain driver messages still pass through for diagnosis.
+function dbErrorMessage(raw) {
+  const msg = String(raw || 'unknown');
+  if (/exceeded the quota|HTTP status 402|\b402\b.*quota|quota.*\b402\b/i.test(msg)) {
+    return 'Database unavailable right now — try again later.';
+  }
+  if (/^\s*\{/.test(msg) || msg.length > 220) return 'Database unavailable right now — try again later.';
+  return 'Database error: ' + msg;
+}
 async function q(text, params) {
   const sql = client();
   try {
     return await sql.query(text, params || []);
   } catch (e) {
-    throw new TuyaError('Database error: ' + (e && e.message ? e.message : 'unknown'), 'storage', 502);
+    console.error('database error:', e && e.message);
+    throw new TuyaError(dbErrorMessage(e && e.message), 'storage', 502);
   }
 }
 async function setup() {
@@ -146,17 +161,123 @@ const neonBackend = {
 };
 const be = () => backend || neonBackend;
 
+// ---------- In-memory read-through cache (2.96.11) ----------
+// Neon Free meters compute awake time; polling and the automation runner
+// used to read these keys every few seconds/minutes, so the compute never
+// suspended and the 100 CU-hour quota blew mid-December. Hot, rarely
+// changing records are now kept in the warm instance's memory:
+//   settings            10 min, only when the caller opts in ({cached:true})
+//                       — edit routes keep reading fresh so a stale base can
+//                       never clobber a newer save; poll/runner reads opt in.
+//   svc:* creds, eWeLink token/creds, Tapo session/creds   5 min
+//   tenant:*, tenants:index, tenants:signup-paused         5 min
+// Writes through this module update the cached copy at once (same instance
+// reads its own writes immediately) and, when Upstash is configured, bump a
+// Redis version stamp so other instances notice on their next read and
+// re-read Neon once — that keeps cross-instance staleness near zero in the
+// Redis deployment, and bounded by the TTL without it. {fresh:true} bypasses
+// and refreshes the cache (mutation paths that must not work from a stale
+// base). Cached values are cloned in and out: callers mutate what they read.
+const CACHE_TTL = [
+  [/^settings$/, 10 * 60 * 1000, true],           // opt-in only
+  [/^(sess:|users$)/, 5 * 60 * 1000, true],       // opt-in only (auth reads)
+  [/^(svc:|ewelink:(token|creds)$|tapo:(session|creds)$)/, 5 * 60 * 1000, false],
+  [/^(tenant:|tenants:)/, 5 * 60 * 1000, false]
+];
+// With Redis version stamps governing freshness, a cached copy does not need
+// to expire on a timer at all — expiring every 5 minutes would wake Neon
+// every 5 minutes and defeat the suspend this cache exists to create. So
+// when Redis answers, the version stamp decides; the TTL is the fallback
+// bound for the no-Redis deployment (and Redis outages).
+const memCache = new Map();   // scopedKey -> { value|MISSING, until, ver }
+const memInflight = new Map();
+const MISSING = Symbol('missing');
+const clone = (v) => (v === MISSING || v == null ? v : JSON.parse(JSON.stringify(v)));
+function cacheRule(unscopedKey) {
+  for (const [re, ttl, optIn] of CACHE_TTL) if (re.test(unscopedKey)) return { ttl, optIn };
+  return null;
+}
+const verKey = (scopedKey) => 'home:ver:' + scopedKey;
+async function bumpVersion(scopedKey) {
+  if (!redis.configured()) return;
+  try { await redis.incr(verKey(scopedKey)); } catch (e) { /* TTL still bounds staleness */ }
+}
+async function readVersion(scopedKey) {
+  if (!redis.configured()) return null;
+  try {
+    const v = await redis.get(verKey(scopedKey));
+    return v == null ? 0 : Number(v) || 0;
+  } catch (e) { return null; } // Redis hiccup: serve cache until TTL
+}
+async function cachedGet(scopedKey, unscopedKey, fallback, opts) {
+  const rule = cacheRule(unscopedKey);
+  if (!rule || (rule.optIn && !(opts && opts.cached)) || (opts && opts.fresh)) {
+    const ver = rule ? await readVersion(scopedKey) : null; // version first: a write racing us then reads as newer
+    const value = await be().getJSON(scopedKey, MISSING);
+    if (rule) { // keep the cache warm/fresh even on a bypass read
+      memCache.set(scopedKey, { value: clone(value), until: Date.now() + rule.ttl, ver });
+    }
+    return value === MISSING ? fallback : value;
+  }
+  const hit = memCache.get(scopedKey);
+  if (hit) {
+    const ver = await readVersion(scopedKey);
+    if (ver !== null && hit.ver !== null && ver === hit.ver) {
+      return hit.value === MISSING ? fallback : clone(hit.value);
+    }
+    if (ver === null && hit.until > Date.now()) {
+      return hit.value === MISSING ? fallback : clone(hit.value);
+    }
+    // Another instance wrote (or TTL expired without Redis): re-read once.
+  }
+  if (memInflight.has(scopedKey)) {
+    const value = await memInflight.get(scopedKey);
+    return value === MISSING ? fallback : clone(value);
+  }
+  const p = (async () => {
+    const ver = await readVersion(scopedKey);
+    const value = await be().getJSON(scopedKey, MISSING);
+    memCache.set(scopedKey, { value: clone(value), until: Date.now() + rule.ttl, ver });
+    return value;
+  })();
+  memInflight.set(scopedKey, p);
+  try {
+    const value = await p;
+    return value === MISSING ? fallback : clone(value);
+  } finally { memInflight.delete(scopedKey); }
+}
+async function cachedSet(scopedKey, unscopedKey, value, ttl) {
+  const rule = cacheRule(unscopedKey);
+  await be().setJSON(scopedKey, value, ttl);
+  if (rule && !ttl) {
+    memCache.set(scopedKey, { value: clone(value), until: Date.now() + rule.ttl, ver: null });
+    await bumpVersion(scopedKey);
+    const hit = memCache.get(scopedKey);
+    if (hit) hit.ver = await readVersion(scopedKey);
+  } else if (rule) {
+    memCache.delete(scopedKey);
+  }
+}
+async function cachedDel(scopedKey, unscopedKey) {
+  memCache.delete(scopedKey);
+  await be().del(scopedKey);
+  if (cacheRule(unscopedKey)) await bumpVersion(scopedKey);
+}
+
 // Public API: tenant-scoped unless the key is global (see GLOBAL above).
-const getJSON = (key, fallback) => be().getJSON(scoped(key), fallback);
-const setJSON = (key, value, ttl) => be().setJSON(scoped(key), value, ttl);
-const del = (key) => be().del(scoped(key));
+const getJSON = (key, fallback, opts) => cachedGet(scoped(key), key, fallback, opts);
+const setJSON = (key, value, ttl) => cachedSet(scoped(key), key, value, ttl);
+const del = (key) => cachedDel(scoped(key), key);
 const count = (key) => be().count(scoped(key));
 const incr = (key, ttl) => be().incr(scoped(key), ttl);
 // Raw access for account management (keys already fully qualified).
-const rawGetJSON = (key, fallback) => be().getJSON(key, fallback);
-const rawSetJSON = (key, value, ttl) => be().setJSON(key, value, ttl);
-const rawDel = (key) => be().del(key);
-const deletePrefix = (prefix) => be().deletePrefix(prefix);
+const rawGetJSON = (key, fallback, opts) => cachedGet(key, key, fallback, opts);
+const rawSetJSON = (key, value, ttl) => cachedSet(key, key, value, ttl);
+const rawDel = (key) => cachedDel(key, key);
+const deletePrefix = async (prefix) => {
+  for (const k of Array.from(memCache.keys())) if (k.startsWith(prefix)) memCache.delete(k);
+  return be().deletePrefix(prefix);
+};
 const listPrefix = (prefix) => be().listPrefix(prefix);
 const addActivity = (e) => be().addActivity(Object.assign({ tenantId: ctx.tenantId() }, e));
 const listActivity = (opts) => be().listActivity(Object.assign({ tenantId: ctx.tenantId() }, opts));
@@ -166,5 +287,7 @@ module.exports = {
   enabled, getJSON, setJSON, del, count, incr,
   rawGetJSON, rawSetJSON, rawDel, deletePrefix, listPrefix,
   addActivity, listActivity, deleteActivityTenant,
-  _setBackendForTests(b) { backend = b; }
+  _setBackendForTests(b) { backend = b; memCache.clear(); memInflight.clear(); },
+  _dbErrorMessage: dbErrorMessage,
+  _clearCacheForTests() { memCache.clear(); memInflight.clear(); }
 };

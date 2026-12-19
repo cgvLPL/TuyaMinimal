@@ -30,19 +30,15 @@ function verifyPassword(pw, stored) {
 }
 const publicUser = (u) => ({ id: u.id, name: u.name, role: u.role, owner: !!u.owner, tenantId: u.tenantId || ctx.tenantId(), homes: Array.isArray(u.homes) ? u.homes : null });
 
-// Users and sessions are read on every request, so a warm server keeps them for a few seconds.
-// Changes made through this server clear the copy at once; other instances catch up within 15 s.
-const memo = new Map();
-const MEMO_MS = 15000;
-async function remember(key, fn) {
-  const hit = memo.get(key);
-  if (hit && hit.until > Date.now()) return hit.value;
-  const value = await fn();
-  memo.set(key, { value, until: Date.now() + MEMO_MS });
-  return value;
-}
-async function listUsers() { return store.enabled() ? remember('users:' + ctx.tenantId(), () => store.getJSON('users', [])) : []; }
-async function saveUsers(list) { await store.setJSON('users', list); memo.clear(); }
+// Users and sessions are read on every request, so they ride the store's
+// in-memory cache (2.96.11; was a 15 s memo here — the wall tablet polling
+// every 15 s re-read Neon constantly and kept its compute awake). Writes
+// update the cache at once and bump the Redis version stamp when configured,
+// so other instances catch up on their next read; without Redis staleness is
+// bounded by the 5-minute cache TTL (a sign-out or People change can take
+// that long to bite on a different instance).
+async function listUsers() { return store.enabled() ? store.getJSON('users', [], { cached: true }) : []; }
+async function saveUsers(list) { await store.setJSON('users', list); }
 
 function clientIp(req) {
   return String(req.headers['x-forwarded-for'] || '').split(',')[0].trim() || (req.socket && req.socket.remoteAddress) || 'unknown';
@@ -83,7 +79,7 @@ async function resolve(req) {
   }
   if (given.startsWith('sess_') && store.enabled()) {
     const k = 'sess:' + sha(given).toString('hex');
-    const sess = await remember(k, () => store.getJSON(k, null));
+    const sess = await store.getJSON(k, null, { cached: true });
     if (!sess) return null;
     const tenantId = sess.tenantId || 'owner';
     if (tenantId === 'owner') {
@@ -152,7 +148,7 @@ async function login(req, password, email) {
 
 async function logout(req) {
   const given = String(req.headers['x-app-key'] || '');
-  if (given.startsWith('sess_') && store.enabled()) { await store.del('sess:' + sha(given).toString('hex')); memo.clear(); }
+  if (given.startsWith('sess_') && store.enabled()) { await store.del('sess:' + sha(given).toString('hex')); }
 }
 
 module.exports = { OWNER, resolve, login, logout, createSession, tenantContext, tenantOwnerUser, hashPassword, verifyPassword, listUsers, saveUsers, publicUser, checkRate, noteFail, safeEqual, clientIp };

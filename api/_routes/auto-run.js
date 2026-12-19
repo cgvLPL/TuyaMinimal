@@ -12,6 +12,7 @@ const ew = require('../_lib/ewelink');
 const tp = require('../_lib/tapo');
 const services = require('../_lib/services');
 const store = require('../_lib/store');
+const autostore = require('../_lib/autostore');
 const { homeLocation } = require('../_lib/location');
 const { ewDelayPlan, ewToAutoAction } = require('../_lib/rules');
 const { clampIrTemp, remotesOf } = require('../_lib/acbrand');
@@ -145,21 +146,40 @@ function wxPick(s, disp) {
   return s[code];
 }
 
+// When meta was last persisted per household (2.96.11): without Redis, a
+// meta write every minute keeps Neon awake, so a run that only moved
+// lastRun persists at most every 5 minutes. Fired-map changes always
+// persist at once (they are the double-fire guard). With Redis the write
+// is cheap and happens every run, exactly as before.
+const metaPersistedAt = new Map();
+async function persistMeta(meta, firedChanged) {
+  const id = require('../_lib/context').tenantId();
+  const now = Date.now();
+  if (!autostore.redisConfigured() && !firedChanged &&
+      now - (metaPersistedAt.get(id) || 0) < 5 * 60 * 1000) return;
+  metaPersistedAt.set(id, now);
+  await autostore.setJSON('auto:meta', meta);
+}
+
 async function runHousehold() {
   const now = Date.now();
-  const meta = await store.getJSON('auto:meta', {});
+  const [[meta, pending, prev], settings] = await Promise.all([
+    autostore.getMany([['auto:meta', {}], ['auto:pending', []], ['auto:prev', {}]]),
+    // Cached read (2.96.11): settings edits write through / bump the Redis
+    // version stamp, so this is fresh without waking Neon every minute.
+    store.getJSON('settings', {}, { cached: true })
+  ]);
   meta.fired = meta.fired || {};
   if (now - (meta.lastRun || 0) < 45000) return { ok: true, skipped: true };
+  const firedBefore = JSON.stringify(meta.fired);
 
-  const settings = await store.getJSON('settings', {});
   const autos = [];
   for (const [homeId, list] of Object.entries(settings.appAutos || {})) {
     for (const a of list || []) if (a && a.enabled) autos.push(Object.assign({ homeId }, a));
   }
-  const pending = await store.getJSON('auto:pending', []);
   if (!autos.length && !pending.length) {
     meta.lastRun = now;
-    await store.setJSON('auto:meta', meta);
+    await persistMeta(meta, false);
     return { ok: true, idle: true };
   }
 
@@ -228,12 +248,12 @@ async function runHousehold() {
   for (const [homeId, n] of Object.entries(wxNeeds)) {
     const loc = await locFor(homeId);
     if (!loc) continue;
-    let wx = await store.getJSON('auto:wx:' + homeId, null);
+    let wx = await autostore.getJSON('auto:wx:' + homeId, null);
     if (!wx || (n.needAir && !wx.air)) {
       try {
         const fresh = await currentWeather(loc.lat, loc.lon, n.needAir);
         wx = Object.assign({ at: Date.now(), air: !!n.needAir }, fresh);
-        await store.setJSON('auto:wx:' + homeId, wx, 600);
+        await autostore.setJSON('auto:wx:' + homeId, wx, 600);
       } catch (e) {
         console.error('auto-run weather:', e && e.message);
         wx = null;
@@ -244,7 +264,6 @@ async function runHousehold() {
     for (const cityId of n.cityIds) states[cityId] = st;
   }
 
-  const prev = await store.getJSON('auto:prev', {});
   const newPending = [];
   let settingsDirty = false;
 
@@ -414,9 +433,15 @@ async function runHousehold() {
 
   for (const k of Object.keys(meta.fired)) if (now - meta.fired[k] > 86400000) delete meta.fired[k];
   meta.lastRun = now;
-  await store.setJSON('auto:prev', states);
-  await store.setJSON('auto:pending', stillPending.concat(newPending));
-  await store.setJSON('auto:meta', meta);
+  // Write diet (2.96.11): unchanged prev/pending are not rewritten, and the
+  // remaining writes go out as one batch. Behavior is identical — the same
+  // values land in the same keys whenever they actually change.
+  const nextPending = stillPending.concat(newPending);
+  const writes = [];
+  if (JSON.stringify(states) !== JSON.stringify(prev)) writes.push(['auto:prev', states]);
+  if (JSON.stringify(nextPending) !== JSON.stringify(pending)) writes.push(['auto:pending', nextPending]);
+  await autostore.setMany(writes);
+  await persistMeta(meta, JSON.stringify(meta.fired) !== firedBefore);
   if (settingsDirty) await store.setJSON('settings', settings);
   return { ok: true, fired: firedNames };
 }

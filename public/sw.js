@@ -1,10 +1,10 @@
 // Service worker: caches the app shell so Home opens instantly and offline.
 // Device data (/api/*) is never cached: it always comes live from your server.
-const CACHE = 'home-shell-v212';
+const CACHE = 'home-shell-v213';
 // Only what first paint needs. Device/background artwork is cached by the
 // stale-while-revalidate handler below the first time it is actually shown,
 // instead of ~130 KB of images competing with first load on every update.
-const SHELL = ['/', '/index.html', '/app.css?v=2.96.10', '/app.js?v=2.96.10', '/manifest.webmanifest',
+const SHELL = ['/', '/index.html', '/app.css?v=2.96.11', '/app.js?v=2.96.11', '/manifest.webmanifest',
   '/icons/icon-192.png', '/icons/logo.webp'];
 
 self.addEventListener('install', (event) => {

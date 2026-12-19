@@ -34,17 +34,20 @@ function requireSignup() {
   if (!secrets.configured()) throw new TuyaError('Public sign-up is not set up on this server yet (TENANT_SECRET_KEY).', 'not_configured', 503);
 }
 
-async function getTenant(id) {
+// Tenant records are cached in the warm instance for 5 minutes (2.96.11,
+// store.js) — auth and the automation runner read them constantly. Mutation
+// paths pass {fresh:true} so they never save over a newer record.
+async function getTenant(id, opts) {
   if (!id || id === 'owner') return null;
-  return store.rawGetJSON(tenantKey(id), null);
+  return store.rawGetJSON(tenantKey(id), null, opts);
 }
 async function tenantByEmail(email) {
   const id = await store.rawGetJSON(emailKey(email), null);
   return id ? getTenant(id) : null;
 }
 async function saveTenant(t) { await store.rawSetJSON(tenantKey(t.id), t); }
-async function listTenantIds() {
-  const ids = await store.rawGetJSON('tenants:index', []);
+async function listTenantIds(opts) {
+  const ids = await store.rawGetJSON('tenants:index', [], opts);
   return Array.isArray(ids) ? ids.filter((x) => typeof x === 'string') : [];
 }
 
@@ -82,7 +85,7 @@ async function listHouseholds() {
 // disabled on every request; sessions are also deleted so re-enabling does
 // not resurrect old tokens). Data is kept; enable reverses it.
 async function setTenantDisabled(id, disabled) {
-  const tenant = await getTenant(String(id || ''));
+  const tenant = await getTenant(String(id || ''), { fresh: true });
   if (!tenant) throw new TuyaError('No such household.', 'not_found', 404);
   tenant.disabled = !!disabled;
   await saveTenant(tenant);
@@ -109,7 +112,7 @@ async function createTenant({ email, name, passwordHash }) {
   // owner can clear, which is safer than two households sharing one email.
   await store.rawSetJSON(emailKey(email), id);
   await saveTenant(tenant);
-  const ids = await listTenantIds();
+  const ids = await listTenantIds({ fresh: true });
   if (!ids.includes(id)) { ids.push(id); await store.rawSetJSON('tenants:index', ids); }
   return tenant;
 }
@@ -147,7 +150,7 @@ function publicEwelink(tenant) {
 // that link — the household would look unlinked on next login. Re-read,
 // mutate, save, then sync the caller's copy.
 async function mutateTenant(tenant, fn) {
-  const fresh = (await getTenant(tenant.id)) || tenant;
+  const fresh = (await getTenant(tenant.id, { fresh: true })) || tenant;
   fn(fresh);
   await saveTenant(fresh);
   if (fresh !== tenant) {
@@ -232,7 +235,7 @@ async function deleteTenant(tenant) {
     if (s.value && s.value.tenantId === id) await store.rawDel(s.key).catch(() => null);
   }
   await store.rawDel(emailKey(tenant.email)).catch(() => null);
-  const ids = (await listTenantIds()).filter((x) => x !== id);
+  const ids = (await listTenantIds({ fresh: true })).filter((x) => x !== id);
   await store.rawSetJSON('tenants:index', ids).catch(() => null);
   await store.rawDel(tenantKey(id));
 }

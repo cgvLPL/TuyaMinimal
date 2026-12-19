@@ -46,13 +46,15 @@ function envCreds(svc) {
   }
   return any ? creds : null;
 }
-async function ownerRecord(svc) {
+async function ownerRecord(svc, opts) {
   if (!store.enabled()) return null;
-  try { return await store.getJSON('svc:' + svc.id, null); } catch (e) { return null; }
+  // svc:<id> is cached 5 minutes in the warm instance (2.96.11, store.js);
+  // {fresh:true} bypasses it when a rotation may have landed elsewhere.
+  try { return await store.getJSON('svc:' + svc.id, null, opts); } catch (e) { return null; }
 }
-async function credsFor(svc) {
+async function credsFor(svc, opts) {
   if (!ctx.isOwnerTenant()) return tenants.serviceConfigOf(ctx.current().tenant, svc.id);
-  const rec = await ownerRecord(svc);
+  const rec = await ownerRecord(svc, opts);
   if (rec && rec.box) {
     try { return JSON.parse(secrets.decrypt(rec.box)); } catch (e) { /* fall through to env */ }
   }
@@ -78,6 +80,8 @@ async function isLinked(svc) { return !!(await credsFor(svc)); }
 // of looking linked until the next login.
 async function saveCreds(svc, creds, opts) {
   const label = svc.labelOf(creds);
+  // A (re)link must not keep serving the cached "unlinked" device list.
+  if (opts && opts.required) forget(svc.id + ':devices');
   try {
     if (!ctx.isOwnerTenant()) {
       const tenant = ctx.current().tenant;
@@ -102,7 +106,7 @@ async function withFreshCreds(svc, fn) {
   const creds = await credsFor(svc);
   if (!creds) return null;
   try { return await fn(creds); } catch (e) {
-    const next = await credsFor(svc).catch(() => null);
+    const next = await credsFor(svc, { fresh: true }).catch(() => null);
     if (next && JSON.stringify(next) !== JSON.stringify(creds)) return fn(next);
     throw e;
   }
@@ -119,10 +123,15 @@ async function clearCreds(svc) {
 
 // Devices with live status, shared ~30 s per household between state/status/
 // routes (same cadence as Tapo). Unlinked -> [] without touching the network.
+// The credentials check lives INSIDE the cached loader (2.96.11): it used to
+// run before the cache check, so every status poll paid a database read even
+// when the device list itself was cached.
 async function listDevices(svc, opts) {
-  if (!(await credsFor(svc))) return [];
-  const load = () => withFreshCreds(svc,
-    (creds) => svc.listDevices(creds, (next) => saveCreds(svc, next)));
+  const load = async () => {
+    if (!(await credsFor(svc))) return [];
+    return withFreshCreds(svc,
+      (creds) => svc.listDevices(creds, (next) => saveCreds(svc, next)));
+  };
   if (opts && opts.fresh) { forget(svc.id + ':devices'); return load(); }
   return cached(svc.id + ':devices', 30000, load);
 }

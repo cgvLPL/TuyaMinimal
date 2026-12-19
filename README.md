@@ -279,6 +279,7 @@ exactly as before):
 | Name | Value |
 |---|---|
 | `DATABASE_URL` | Neon Postgres (Vercel Storage tab) — accounts live here |
+| `UPSTASH_REDIS_REST_URL` + `UPSTASH_REDIS_REST_TOKEN` | Optional but recommended on Neon Free: automation-runner state lives in Upstash Redis so the every-minute runner doesn't keep Neon compute awake (100 CU-hours/month blew on 2026-12-19 without it). Free Upstash tier is plenty. Without them the runner state stays in Neon and is write-throttled instead |
 | `TENANT_SECRET_KEY` | 32 random bytes, base64 or hex. Generate: `node -e "console.log(require('crypto').randomBytes(32).toString('base64'))"`. Losing/rotating it makes stored household secrets unreadable (they re-enter them in Me → Account) |
 
 Recommended before opening the doors:

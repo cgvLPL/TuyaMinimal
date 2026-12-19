@@ -10,6 +10,7 @@ const ew = require('../_lib/ewelink');
 const tp = require('../_lib/tapo');
 const services = require('../_lib/services');
 const store = require('../_lib/store');
+const autostore = require('../_lib/autostore');
 const { ewDelayPlan, ewToAutoAction } = require('../_lib/rules');
 
 // Runs eWeLink actions for one home: only devices assigned to the home run;
@@ -29,7 +30,7 @@ module.exports = handler(['POST'], async (req, body) => {
   access.requireHome(req.user, homeId);
   const sceneId = requireId(body.sceneId, 'scene');
   // A storage hiccup must not stop Tuya scenes from running.
-  const settings = store.enabled() ? await store.getJSON('settings', { icons: {} }).catch(() => null) : null;
+  const settings = store.enabled() ? await store.getJSON('settings', { icons: {} }, { cached: true }).catch(() => null) : null;
   if (sceneId.startsWith('app-')) {
     const scene = settings && settings.appScenes && (settings.appScenes[homeId] || []).find((s) => s.id === sceneId);
     if (!scene) throw new TuyaError('Scene not found.', 'not_found', 404);
@@ -48,13 +49,13 @@ module.exports = handler(['POST'], async (req, body) => {
     if (plan.later.length) {
       try {
         const assigned = services.assignedIds(settings, homeId);
-        const pending = await store.getJSON('auto:pending', []);
+        const pending = await autostore.getJSON('auto:pending', []);
         for (const g of plan.later) {
           const mine = g.entries.filter((a) => assigned.has(a.deviceId));
           failed += g.entries.length - mine.length;
           if (mine.length) pending.push({ fireAt: Date.now() + g.delaySecs * 1000, homeId, autoName: body.name || 'a scene', actions: mine.map(ewToAutoAction) });
         }
-        await store.setJSON('auto:pending', pending);
+        await autostore.setJSON('auto:pending', pending);
       } catch (e) {
         // Queueing failed: run them now rather than lose them.
         try { failed += await runEw(plan.later.flatMap((g) => g.entries), homeId, settings); } catch (e2) { failed += plan.later.reduce((n, g) => n + g.entries.length, 0); }

@@ -4,6 +4,7 @@
 
   // Shown in Me > About > Version, newest first. Add an entry with every release.
   const CHANGELOG = [
+    {"v": "2.96.11", "items": ["Database usage fix: the app no longer keeps its database awake around the clock (polling and the every-minute automation runner were burning the free monthly allowance, which ran out mid-December). Settings, linked-service credentials and household records are now remembered by the server between requests, unchanged automation state is not rewritten, and Party mode beats no longer fill the Activity log. Setting UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN on the server also moves automation state to Redis so the database can sleep properly.", "If the database is unavailable, the app now says so in one plain sentence instead of showing raw error text."]},
     {"v": "2.96.10", "items": ["SmartThings garage doors and other binary covers now get working Open/Close buttons and long-press control (they showed Closed/Open with no controls before). Dragging snaps to Open or Closed — there is no position or Stop on a garage door, so neither is faked. Shades with a level keep position + Stop (pause).", "Seven new Apple Home-style device icons in Me > Device icons: Black desk lamp, White column lamp, Orange donut lamp, Blue table lamp, White air conditioner, Paper lantern lamp and Orange star lamp — alongside the existing photos of the same devices."]},
     {"v": "2.96.09", "items": ["Laptop and tablet now look and work like the phone: the same floating tab bar, headers, tiles and full-screen device controls at every size, with the extra width used for more columns instead of a different sidebar layout. Wall-tablet HomeView is unchanged."]},
     {"v": "2.96.08", "items": ["Renamed switches keep their names from the moment the app opens — an eWeLink switch named Luma no longer shows as Switch 2 on boot while device details load in the background. Tapo and Other Services switch names are fixed the same way, online or offline."]},
@@ -1346,6 +1347,17 @@
   const isSharedSelected = () => !!S.homeTenant && S.homeTenant !== ownTenantId();
 
   // ---------- API ----------
+  // Database quota/driver failures must read as one plain sentence, never raw
+  // JSON (2.96.11). The server maps these too; this covers older servers.
+  function friendlyError(msg) {
+    const m = String(msg || '');
+    if (!m) return m;
+    if (/exceeded the quota|HTTP status 402|Database error:/i.test(m) || /^\s*\{/.test(m)) {
+      return 'Database unavailable right now — try again later.';
+    }
+    return m;
+  }
+
   async function api(path, opts) {
     opts = opts || {};
     if (S.mode === 'demo') return Demo.handle(path, opts);
@@ -1380,7 +1392,7 @@
     let json = {};
     try { json = await res.json(); } catch (e) { /* non-JSON */ }
     if (!res.ok) {
-      const err = new Error(json.error || 'Request failed (HTTP ' + res.status + ').');
+      const err = new Error(friendlyError(json.error) || 'Request failed (HTTP ' + res.status + ').');
       err.code = json.code || (res.status === 401 ? 'unauthorized' : 'error');
       err.status = res.status;
       throw err;
@@ -2665,7 +2677,7 @@
     markPending(d.id, 1);
     if (!opts.noRender) render();
     try {
-      await api('command', { method: 'POST', body: { deviceId: d.id, commands, homeId: S.data && S.data.homeId, name: d.name } });
+      await api('command', { method: 'POST', body: { deviceId: d.id, commands, homeId: S.data && S.data.homeId, name: d.name, party: !!opts.party } });
       S.touched[d.id] = Date.now();
       if (!opts.noStatus) statusSoon();
       return true;
@@ -2800,7 +2812,7 @@
     }
     p.inFlight = true;
     const ok = await send(d, cmds, Object.fromEntries(cmds.map((c) => [c.code, c.value])),
-      { quiet: true, noStatus: true, noRender: true });
+      { quiet: true, noStatus: true, noRender: true, party: true });
     p.inFlight = false;
     if (!party[id]) return;   // stopped while the command was in flight; stop already restored
     if (ok) p.failures = 0;
