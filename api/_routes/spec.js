@@ -108,6 +108,22 @@ module.exports = handler(['GET'], async (req) => {
     const writable = (r.functions || []).map((f) => f.code);
     const switchCount = Object.keys(codes).filter((c) => /^switch_(usb)?\d+$/.test(c)).length;
     const names = switchCount >= 2 ? await channelNames(deviceId) : {};
+    // Write-through mirror into settings.tuyaNames (2.96.17): Tuya-native
+    // outlet names otherwise only exist in this deferred spec response, so
+    // tiles flashed "Switch 2" on boot. Mirroring here also catches renames
+    // made in the Smart Life app. Best-effort; empty names never clear a
+    // known mirror (channelNames returns {} on a transient Tuya error).
+    if (Object.keys(names).length && store.enabled()) {
+      try {
+        const settings = await store.getJSON('settings', { icons: {} });
+        const cur = (settings.tuyaNames && settings.tuyaNames[deviceId]) || {};
+        if (Object.entries(names).some(([c, n]) => cur[c] !== n)) {
+          settings.tuyaNames = settings.tuyaNames || {};
+          settings.tuyaNames[deviceId] = Object.assign({}, cur, names);
+          await store.setJSON('settings', settings);
+        }
+      } catch (e) { /* mirror only */ }
+    }
     return { deviceId, category: r.category, codes, writable, names };
   });
 });

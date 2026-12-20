@@ -36,6 +36,17 @@ module.exports = handler(['POST'], async (req, body) => {
   }
   await call('PUT', `/v1.0/devices/${deviceId}/multiple-name`, { identifier: code, name });
   forget('spec:' + deviceId);  // spec.js caches outlet names; drop the stale copy
+  // Mirror into settings.tuyaNames so state/snapshot paint the name at boot
+  // instead of waiting for the deferred spec prefetch (2.96.17). Best-effort:
+  // the Tuya rename already succeeded.
+  if (store.enabled()) {
+    try {
+      const settings = await store.getJSON('settings', { icons: {} });
+      settings.tuyaNames = settings.tuyaNames || {};
+      settings.tuyaNames[deviceId] = Object.assign({}, settings.tuyaNames[deviceId], { [code]: name });
+      await store.setJSON('settings', settings);
+    } catch (e) { /* mirror is an optimisation, never fail the rename */ }
+  }
   await activity.log(req, { kind: 'edit', homeId: typeof body.homeId === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(body.homeId) ? body.homeId : null,
     text: 'renamed an outlet of ' + activity.deviceName(deviceId, body.deviceName) + ' to "' + activity.clean(name, 40) + '"' });
   return { ok: true, code, name };

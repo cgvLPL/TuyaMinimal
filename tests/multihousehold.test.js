@@ -869,6 +869,37 @@ async function call(route, method, body, key, query, headers) {
   }
 
 
+  console.log('Tuya-native switch names at boot (2.96.17)');
+  {
+    const fs = require('fs'); const path = require('path');
+    const appJs = fs.readFileSync(path.join(__dirname, '..', 'public', 'app.js'), 'utf8');
+    const m = appJs.match(/\/\/ APP-NAMES-START[\s\S]*?\/\/ APP-NAMES-END/);
+    const h = new Function(m[0] + '\n; return { collectAppNames, pickChannelName, mergeAppNames };')();
+    // Donut Lamp: Tuya wall-switch channel renamed in Tuya, mirrored to settings.
+    const names = h.collectAppNames({ tuyaNames: { dev9: { switch_2: 'Donut Lamp' } } },
+      ['ewelinkNames', 'tapoNames', 'tuyaNames']);
+    ok(h.pickChannelName(names, undefined, 'dev9', 'switch_2') === 'Donut Lamp',
+      'boot before spec prefetch: mirrored Tuya name shows, not Switch 2');
+    ok(h.pickChannelName(names, 'loading', 'dev9', 'switch_2') === 'Donut Lamp',
+      'spec still queued/loading: mirrored Tuya name shows');
+    const merged = h.mergeAppNames({ dev9: { switch_2: 'Donut Lamp' } }, { 'ew-1': { switch_2: 'Luma' } });
+    ok(merged.dev9.switch_2 === 'Donut Lamp' && merged['ew-1'].switch_2 === 'Luma'
+      && h.mergeAppNames(merged, null).dev9.switch_2 === 'Donut Lamp',
+      'persisted names survive a payload that does not mention them');
+    ok(h.mergeAppNames({ dev9: { switch_2: 'Old' } }, { dev9: { switch_2: 'Donut Lamp' } }).dev9.switch_2 === 'Donut Lamp',
+      'settings overlay wins over a stale persisted name');
+    ok(appJs.includes("'tuyaNames'") && appJs.includes('seedPersistedAppNames();')
+      && appJs.includes('persistAppNames();'),
+      'client seeds persisted names before first paint and persists learned names');
+    const specJs = fs.readFileSync(path.join(__dirname, '..', 'api/_routes/spec.js'), 'utf8');
+    const renameJs = fs.readFileSync(path.join(__dirname, '..', 'api/_routes/rename.js'), 'utf8');
+    const stateJs = fs.readFileSync(path.join(__dirname, '..', 'api/_routes/state.js'), 'utf8');
+    ok(specJs.includes('settings.tuyaNames') && renameJs.includes('settings.tuyaNames'),
+      'spec fetch and rename both mirror Tuya names into settings');
+    ok(stateJs.includes('tuyaNames: Object.fromEntries'),
+      'guest state payload scopes tuyaNames to payload devices');
+  }
+
   // ---- 2.96.09: one UIX at every regular size ----
   console.log('unified responsive UIX (2.96.09)');
   {

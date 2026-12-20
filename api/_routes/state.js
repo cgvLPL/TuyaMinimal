@@ -459,7 +459,12 @@ module.exports = handler(['GET'], async (req) => {
       ...Object.fromEntries(services.SERVICES.map((s) => [s.id + 'Rooms', settings[s.id + 'Rooms'] || {}])),
       // Saved switch names for the granted homes' devices (2.96.08), so tiles
       // paint "Luma" at boot instead of waiting for a background spec load.
-      ...services.namesForHomes(settings, req.user.homes || [])
+      ...services.namesForHomes(settings, req.user.homes || []),
+      // Tuya-native outlet names (settings.tuyaNames mirror, 2.96.17),
+      // scoped to devices in this payload so guests never learn other
+      // homes' device names.
+      tuyaNames: Object.fromEntries(Object.entries(settings.tuyaNames || {})
+        .filter(([id]) => irDevices.some((d) => String(d.id) === String(id))))
     });
   }
 

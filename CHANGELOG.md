@@ -2,6 +2,10 @@
 
 Newest first. The same list is in the app under **Me → About → Version**.
 
+## 2.96.17
+
+- Tuya-native outlet names paint at boot (Donut Lamp showing as "Switch 2" on startup). 2.96.08 seeded app-layer names (eWeLink/Tapo/Other Services) from settings, but names renamed on a Tuya multi-gang switch live only in Tuya's multiple-name API and reached the client solely via the deferred, queued spec prefetch. Now the server mirrors them into `settings.tuyaNames` — on rename, and write-through whenever a spec fetch learns them (catching Smart Life renames too) — so state payloads and the boot snapshot carry them; guests receive only names for devices in their payload. The client also persists every learned switch name on-device and seeds it before first paint, and settings names merge over (never wipe) known names. Empty spec name lists never clear a known mirror (transient Tuya errors).
+
 ## 2.96.16
 
 - Running fans spin: the fan glyph's blades are wrapped in a `.fan-blades` group and rotate (CSS `fan-spin` keyframes, `transform-box: view-box`, origin at the hub) whenever the fan is on and online. Duration comes from the reported speed — `fan_speed_percent` maps 1–100% to 2.5s–0.4s per revolution, `fan_speed_enum`/gear `fan_speed` map onto the same scale, no speed reported = 1.2s. Applied via `deviceIcon` (Home/room tiles, device page header, wall-tablet control tiles, quick-control sheet, device lists) plus the direct-glyph spots: quick-control pill/knob, wall-tablet modular tiles, the rocker knob, and per-switch channel icons chosen as a fan. Scene/automation summary chips keep static icons (they show the action's target state, not live state). `prefers-reduced-motion` disables the spin. Demo gains a Ceiling fan (Living room, on at 60%).

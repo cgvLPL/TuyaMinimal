@@ -4,6 +4,7 @@
 
   // Shown in Me > About > Version, newest first. Add an entry with every release.
   const CHANGELOG = [
+    {"v": "2.96.17", "items": ["Renamed Tuya switches show their name immediately on startup — a switch outlet named Donut Lamp no longer shows as Switch 2 while device details load in the background. Names are remembered on this device and synced with your settings, so every screen paints them from the first frame."]},
     {"v": "2.96.16", "items": ["A running fan now looks like one: its icon blades spin while the fan is on — on its tile, its page, quick control and the wall tablet — faster at higher fan speeds, and still when off. Demo mode gains a ceiling fan so you can see it."]},
     {"v": "2.96.15", "items": ["Database migration groundwork, continued: the temporary data-copy step now uses the automation secret already on the server, so the move to the new Turso database can go ahead. Nothing changes until the switch is flipped."]},
     {"v": "2.96.14", "items": ["More database migration groundwork: the server can now copy its data to the new Turso database and switch over only when told to, so the move off the old database plan can happen without losing settings, people or sign-ins. Nothing changes until the switch is flipped."]}, {"v": "2.96.13", "items": ["Database groundwork: the server can now use a Turso database when one is configured, as a step toward moving off the database plan whose free allowance ran out in December. Nothing changes yet — same database, same data, no behaviour change."]}, {"v": "2.96.12", "items": ["Redis automation state also accepts Vercel's KV_REST_API_URL / KV_REST_API_TOKEN env names, so the connected Upstash store activates without manual renaming."]}, {"v": "2.96.11", "items": ["Database usage fix: the app no longer keeps its database awake around the clock (polling and the every-minute automation runner were burning the free monthly allowance, which ran out mid-December). Settings, linked-service credentials and household records are now remembered by the server between requests, unchanged automation state is not rewritten, and Party mode beats no longer fill the Activity log. Setting UPSTASH_REDIS_REST_URL and UPSTASH_REDIS_REST_TOKEN on the server also moves automation state to Redis so the database can sleep properly.", "If the database is unavailable, the app now says so in one plain sentence instead of showing raw error text."]},
@@ -1422,6 +1423,16 @@
     }
     return seen ? out : null;
   }
+  function mergeAppNames(base, overlay) {
+    const out = {};
+    for (const src of [base, overlay]) {
+      if (!src || typeof src !== 'object') continue;
+      for (const [id, names] of Object.entries(src)) {
+        if (names && typeof names === 'object') out[id] = Object.assign({}, out[id], names);
+      }
+    }
+    return out;
+  }
   function pickChannelName(appNames, spec, id, code) {
     // The settings copy wins: a spec read before a rename (or served stale)
     // must never put "Switch 2" back over a known saved name.
@@ -1429,10 +1440,29 @@
       || (spec && spec !== 'loading' && spec.names && spec.names[code]) || null;
   }
   // APP-NAMES-END
-  const APP_NAME_KEYS = ['ewelinkNames', 'tapoNames', ...SVC_LIST.map(([id]) => id + 'Names')];
+  const APP_NAME_KEYS = ['ewelinkNames', 'tapoNames', 'tuyaNames', ...SVC_LIST.map(([id]) => id + 'Names')];
   function applyAppNames(settings) {
     const names = collectAppNames(settings, APP_NAME_KEYS);
-    if (names) S.appNames = names;  // absent settings keep what we know
+    // Settings overlay what we already know (persisted/spec-learned names):
+    // a payload without a name must not un-teach a known one (2.96.17).
+    if (names) { S.appNames = mergeAppNames(S.appNames, names); persistAppNames(); }
+  }
+  // Tuya-native outlet names (e.g. a wall switch's "Donut Lamp") only exist
+  // in the deferred spec prefetch — 2.96.08 seeded app-layer names from
+  // settings, but Tuya names still flashed "Switch 2" until their spec
+  // landed. Persist every learned name on this device and seed before first
+  // paint; the server also mirrors them into settings.tuyaNames so the
+  // state payload/snapshot carry them to every device.
+  function persistAppNames() {
+    if (S.mode !== 'live' || readVault()) { store.del('appNames'); return; }
+    try { store.set('appNames', JSON.stringify(S.appNames)); } catch (e) { /* storage full */ }
+  }
+  function seedPersistedAppNames() {
+    if (S.mode !== 'live' || readVault()) return;
+    try {
+      const saved = JSON.parse(store.get('appNames') || 'null');
+      if (saved && typeof saved === 'object') S.appNames = mergeAppNames(saved, S.appNames);
+    } catch (e) { /* corrupt cache: settings/spec will re-teach */ }
   }
 
   // Last-known state, so the app shows your devices instantly on open and then updates them.
@@ -1633,6 +1663,10 @@
       if (cur && cur !== 'loading' && cur.names) data.names = Object.assign({}, data.names || {}, cur.names);
       if (S.appNames[id]) data.names = Object.assign({}, data.names || {}, S.appNames[id]);
       S.specs[id] = data;
+      if (data.names && Object.keys(data.names).length) {
+        S.appNames[id] = Object.assign({}, S.appNames[id], data.names);
+        persistAppNames();
+      }
     } catch (e) {
       const cur = S.specs[id];
       S.specs[id] = (cur && cur !== 'loading' && cur.names) ? cur : { codes: {}, writable: null, failed: true };
@@ -9669,6 +9703,7 @@ function kClockPicker() {
     const before = pickChannelName(S.appNames, spec, d.id, code) || undefined;
     spec.names[code] = name;
     S.appNames[d.id] = Object.assign({}, S.appNames[d.id], { [code]: name });
+    persistAppNames();
     S.renaming = null;
     render();
     try {
@@ -9683,6 +9718,7 @@ function kClockPicker() {
       }
       if (before === undefined) { if (S.appNames[d.id]) delete S.appNames[d.id][code]; }
       else S.appNames[d.id] = Object.assign({}, S.appNames[d.id], { [code]: before });
+      persistAppNames();
       render();
       toast('Rename failed: ' + e.message);
     }
@@ -9969,7 +10005,7 @@ function kClockPicker() {
       dlq: { total_forward_energy: { scale: 2 }, temp_current: { scale: 0 }, fault: { label: ['short_circuit_alarm', 'surge_alarm', 'overload_alarm', 'leakagecurr_alarm', 'temp_dif_fault', 'fire_alarm', 'high_power_alarm', 'self_test_alarm', 'ov_cr', 'unbalance_alarm', 'ov_vol', 'undervoltage_alarm'] } },
       pc: { cur_power: { scale: 1 }, cur_voltage: { scale: 1 }, cur_current: { scale: 0 } }
     };
-    const names = { dev12: { switch_1: 'Monitor', switch_2: 'Laptop charger' }, 'ew-1000000001': { switch_2: 'Luma' } };
+    const names = { dev11: { switch_2: 'Donut Lamp' }, dev12: { switch_1: 'Monitor', switch_2: 'Laptop charger' }, 'ew-1000000001': { switch_2: 'Luma' } };
     const demoIcons = { dev2: 'photocolumn', dev11: 'photodonut', dev8: 'phototable', 'st-garage1': 'garage' };
     const demoEwelinkHomes = { h1: ['ew-1000000001'] };  // eWeLink devices assigned to each demo home
     const demoTapoHomes = { h1: ['tp-2000000001', 'tp-2000000002'] };
@@ -10022,7 +10058,7 @@ function kClockPicker() {
         out.scenes.forEach((x) => { x.actions = (x.steps || []).length; });
         out.me = { id: 'owner', name: 'Owner', role: 'admin', owner: true };
         out.sync = true;
-        out.settings = { party: { [homeId]: clone(demoParty[homeId] || { ids: [], bpm: 120, colour: false }) }, icons: Object.assign({}, demoIcons), ewelinkHomes: { [homeId]: (demoEwelinkHomes[homeId] || []).slice() }, tapoHomes: { [homeId]: (demoTapoHomes[homeId] || []).slice() }, ewelinkNames: { 'ew-1000000001': clone(names['ew-1000000001'] || {}) } };
+        out.settings = { party: { [homeId]: clone(demoParty[homeId] || { ids: [], bpm: 120, colour: false }) }, icons: Object.assign({}, demoIcons), ewelinkHomes: { [homeId]: (demoEwelinkHomes[homeId] || []).slice() }, tapoHomes: { [homeId]: (demoTapoHomes[homeId] || []).slice() }, ewelinkNames: { 'ew-1000000001': clone(names['ew-1000000001'] || {}) }, tuyaNames: { dev11: clone(names.dev11 || {}) }, split: { [homeId]: homeId === 'h1' ? ['dev11'] : [] } };
         for (const [svcId, homes] of Object.entries(demoSvcHomes)) out.settings[svcId + 'Homes'] = { [homeId]: (homes[homeId] || []).slice() };
         out.at = Date.now();
         return out;
@@ -10257,6 +10293,7 @@ function kClockPicker() {
   // ---------- Start ----------
   if (S.mode === 'live' && readVault()) { S.key = ''; store.del('appKey'); S.gate = 'pin'; }
   else if (S.mode === 'live' && !S.key) S.gate = 'login';
+  seedPersistedAppNames();
   if (!S.gate && S.mode === 'live') {
     const snap = loadSnapshot();
     if (snap) {
